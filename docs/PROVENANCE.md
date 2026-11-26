@@ -14,6 +14,14 @@ Everything below that says "forked from the ROTK port" means: copied from
 `/cella/decomp/rotk-port`, which itself carries its own ledger (`../rotk-port/docs/PROVENANCE.md`).
 The MPL-2.0 obligations travel with the files; the no-game-content rule applies to all of them.
 
+> **Which state of the ROTK port was forked?** The ROTK port's commit `d143826` plus its
+> **uncommitted working tree as of 2026-11-26** — that is, the tree contained the per-account save
+> work (`runtime/src/account_files.c`, the account resolution in `platform_switch.c`), the Sofdec
+> HLE generator and its diagnostics, the widescreen QoL and the rest of the port work that had not
+> been committed yet. Those changes are **committed here** (this tree's first commit), so they are
+> not lost even though the ROTK port still has them uncommitted. The ROTK port's `docs/` were
+> updated and committed separately (`c000696`), so the two trees agree on the facts.
+
 ## The translator — MPL-2.0
 
 | Vendored path | Forked from | Upstream of that | Licence |

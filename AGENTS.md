@@ -16,7 +16,9 @@ The runtime and the translator are **forked from the ROTK port**
 tree adds the Two Towers' own configuration, the game's own address table, and the bring-up
 measurements. The ROTK port's own reference (`/cella/decomp/rotk-port/docs/PORTING_REFERENCE.md`)
 is the source of the architecture and of every hard-won lesson listed in §8 of this tree's
-reference.
+reference. The fork was taken from the ROTK port's commit `d143826` **plus its uncommitted
+working tree** of 2026-11-26 — those changes are committed here, so they survive independently
+(see [`docs/PROVENANCE.md`](docs/PROVENANCE.md)).
 
 **The plan of record** is the reference's §7 phasing (T1 Switch bring-up → T2 Dolphin diff →
 T3 the Bink path → … → T10 the remaining runtime addresses). Do not invent a different
