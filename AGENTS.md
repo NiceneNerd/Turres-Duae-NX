@@ -98,9 +98,13 @@ architecture without updating the reference first.
 
 - The skeleton is in place, the census is green, the host build is green, and **the game boots and
   runs**: the front-end at 60 fps, then the opening Bink movie at 30 fps.
-- **T1 (Switch bring-up) is the next step.** The runtime's Switch layer is inherited and ready
-  (folder `sdmc:/switch/tt/`, per-account saves, the forwarder-proof account resolution); only
-  devkitPro and the first `tt.nro` are missing.
+- **The Switch build works too** (`build/switch/tt.nro`, 59 build steps, no errors) and **boots
+  and plays the movie in yuzu** (the Switch emulator): 30 fps, the render thread at 0.4 ms/frame,
+  audio mixing at 0.9 ms/frame. It has **not been run on the console** — that is T1, the next
+  step. The runtime's Switch layer is inherited and ready (folder `sdmc:/switch/tt/`, per-account
+  saves, the forwarder-proof account resolution).
+- **T2 (the pixel-exact Dolphin diff) is the other big open item**: the movie plays and animates,
+  but it has not been compared against Dolphin's, so "plays" does not yet mean "correct".
 - Host: `python3 tools/census.py && python3 configure.py --target host && ninja -C build/host &&
   ./build/host/tt baserom/game.iso`.
 - Switch: `python3 configure.py --target switch --devkitpro /path/to/devkitpro && ninja -C

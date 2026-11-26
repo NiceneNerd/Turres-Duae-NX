@@ -25,7 +25,7 @@ out of a reference project — paths are given so any agent can re-check.
 | Translator census green (no unhandled executed instruction) | **done** |
 | Host build (SDL2 + OpenGL) | **done** — `build/host/tt` |
 | **Game boots and runs in the runtime** | **done** — 60 fps front-end, then the opening Bink movie at 30 fps |
-| Switch build (`tt.nro`) | **not started** (devkitPro not set up in this tree yet) |
+| Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu**, not yet on the console |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
 | Widescreen camera patch | **not started** (the game's camera code has not been located) |
 | Per-account saves on the console | **not started** (the code is inherited and ready) |
@@ -92,21 +92,24 @@ Two Towers). Each is a work item in §7.
 
 ### 2.4 SDK surface: what is different from ROTK
 
-176 SDK-named functions in this DOL (ROTK: 162). The difference is what matters:
-
-**Only in Two Towers (20):**
+dtk names **265** of this game's functions (ROTK: 297); 243 are shared. The 22 that exist only in
+Two Towers are the interesting ones:
 
 | Address | Symbol | Why it matters |
 |---|---|---|
-| `0x801520AC`/`0x80152124`/`0x8015221C` | (3 `eti` handlers) | **C++ exception tables** — new for this port |
+| `0x801520AC`/`0x80152124`/`0x8015221C` | (3 `eti` handlers, the last named `dtor_8015221C`) | **C++ exception tables** — new for this port |
 | `0x801529E8` / `0x801529B4` | `__init_cpp_exceptions` / `__fini_cpp_exceptions` | the Metrowerks EH ABI |
 | `0x80152C70` / `0x80152C3C` / `0x80152064` | `__register_fragment` / `__unregister_fragment` / `__register_global_object` | static-initialisation bookkeeping |
+| `0x801529AC` | `GetR2__Fv` | the EH ABI's global accessor |
 | `0x8015E614`…`0x8015E650` | `EXI2_Init/Poll/ReadN/WriteN/Reserve/Unreserve/EnableInterrupts` | the **EXI2** device API (8 functions) |
-| `0x8015E8B4`…`0x8015EA30` | `DBOpen/Read/Write/Close/QueryData/InitComm/InitInterrupts` | MetroTRK debug stubs |
+| `0x8015E64C`…`0x8015EA30` | `DBOpen/Read/Write/Close/QueryData/InitComm/InitInterrupts` | MetroTRK debug stubs |
 | `0x801291F4` | `OSGetConsoleType` | |
 
-**Only in ROTK (6):** `EXIClearInterrupts`, `EXIGetID`, `OSGetGbsMode`, `OSSetGbsMode`,
-`__OSEnableBarnacle`, `__OSFPRInit`.
+ROTK has **54** named functions that this game does not, among them `EXIClearInterrupts`,
+`EXIGetID`, `OSGetGbsMode`/`OSSetGbsMode`, `__OSEnableBarnacle`, `__OSFPRInit`, `__save_gpr`/
+`__restore_gpr`, `__begin_critical_region`/`__end_critical_region` and the `PPCMt*` register
+helpers — i.e. the two games link against **different SDK revisions** (Two Towers: 2002-09-05,
+ROTK: 2003-04-17).
 
 Every function moved between the two games: the ROTK addresses are worthless here, and
 `runtime/src/game_addrs.h` was written from this game's own symbol table (§6.1).
@@ -430,13 +433,21 @@ All three must be re-derived from this game's own pixel diffs before the wide mo
 
 Phases in order; each one ends with a measurement.
 
-### T1 — Switch bring-up *(not started)*
+### T1 — Switch bring-up *(the NRO builds and runs in yuzu; the hardware run is open)*
 
-- Set up devkitPro in this tree (the ROTK port's `build/ext/devkitpro/` is a separate install; do
-  **not** change the ROTK pin).
 - `python3 configure.py --target switch --devkitpro <dkp>` → `build/switch/tt.nro`.
-- Deploy to `sdmc:/switch/tt/` (the folder is `tt`, not `rotk`), verify by download and SHA-256.
-- Expect the Switch's own limits to differ from the host's; measure before optimising.
+  **This already works** (measured 2026-11-26: 59 build steps, no errors, `tt.nro` produced), using
+  the ROTK port's devkitPro install as the toolchain. The ROTK port's own pin is untouched.
+- **It also boots and plays in yuzu** (the Switch emulator): the NRO was placed at
+  `<yuzu>/sdmc/switch/tt/tt.nro` with the disc image at `…/tt/game.iso` and run for 75 s. The
+  port's own log (`tt.log`) shows the whole stack working — deko3d's device and EFB, the VI
+  interrupt, the DSP/AX mixer, the asynchronous disc reader — and the movie running at its own
+  30.0 fps with one draw per frame and 30 MB of the disc streamed (§9.5).
+- **Still to do:** run it on the console, deploy to `sdmc:/switch/tt/` (the folder is `tt`, not
+  `rotk`), verify by download and SHA-256, and measure there. Expect the Switch's limits to
+  differ from the host's; measure before optimising.
+- The Switch layer is inherited and ready: the SD-card paths, the log (`tt.log`), the per-account
+  saves and the forwarder-proof account resolution all point at `sdmc:/switch/tt/`.
 
 ### T2 — Verify the emulator against Dolphin *(not started)*
 
@@ -566,7 +577,66 @@ $ python3 tools/census.py                     # dtk split + translate + census: 
 $ python3 configure.py --target host
 $ ninja -C build/host                         # 57 targets, no errors
 $ ./build/host/tt baserom/game.iso            # boots; ~60 fps front-end, 30 fps movie
+
+$ python3 configure.py --target switch --devkitpro <dkp>
+$ ninja -C build/switch                       # 59 targets, no errors
+$ ls -la build/switch/tt.nro                  # 19,058,744 bytes
 ```
+
+The first `tt.nro` (2026-11-26, the minute-resolution build stamp included) has
+
+```
+SHA-256  6f2bce4ab117c84ae3e4021c99437e3d385a1b2d90e3dd2b12a3dcd7eed0163b
+```
+
+Remember that the NRO's hash changes with the minute-resolution build stamp: a stamp-only
+difference is not a code change.
+
+### 9.5 The Switch build in yuzu (2026-11-26)
+
+The NRO was placed at `<yuzu>/sdmc/switch/tt/tt.nro` with the disc image at `…/tt/game.iso` and
+run under yuzu on `DISPLAY=:1` for 75 s. The port's own log
+(`/tmp/opencode/tt_yuzu/tt_yuzu_tt.log`, SHA-256
+`5f92585568fd919d192806222fd5e84ea384d069f590f704071b22e08a912a56`, 379 lines) shows:
+
+```
+[switch] The Lord of the Rings: The Two Towers native port; log started
+[build] tt switch 2026-11-26 12:23
+[card] the homebrew environment holds no preselected user
+[card] the account service is unavailable (0x2C7C)
+[card] no account could be selected: the shared save file is used
+[mem] guest window at 0x1081e28000 (svcMapMemory)
+[switch] handheld performance configuration -> 0x00020004 (GPU 384 MHz): rc 0x0
+[disc] sdmc:/switch/tt/game.iso: GLOE69 "The Two Towers", FST 17285 bytes
+[load] main.dol: entry 80003140, bss 801C6A80+2F062C
+[deko3d] ready: EFB 1708x1056, image pool 384 MiB
+[boot] 5635 recompiled functions, 5 native replacements; starting at 80003140
+[irq] VI handler 801332E4
+[shader] recording fragment-shader keys to sdmc:/switch/tt/shader_keys.txt (0 known)
+...
+[perf] 30.0 fps, 59.9 retraces/s, 1 draws/frame, 30 MB disc, 16550 AX frames, 12 textures
+[deko3d] 0.40 ms/frame on the render thread (0.00 waiting for the GPU), 420 KB/frame texture uploads
+```
+
+So on the Switch build: the movie plays at its own 30 fps, the render thread costs 0.4 ms/frame,
+the audio mixes in 0.9 ms/frame, and the disc streams asynchronously.
+
+Two things to note, both inherited and both expected:
+
+- **No account in yuzu** (`the account service is unavailable (0x2C7C)`) → the shared save file
+  is used. That is the documented fallback; on real hardware the account service is there.
+- **The EFB is allocated at the maximum wide width** (1708×1056 = the 16:9 width at 2×) and the
+  game's 4:3 content occupies the left part of it (`g_k = 1.0` in 4:3 mode). That is the ROTK
+  port's design, not a Two Towers change.
+
+**The shader-key table is empty for this game** (`0 known`): the Switch build records the keys
+its table lacks to `sdmc:/switch/tt/shader_keys.txt`. The first run already produced 910 bytes of
+keys; collecting the full set from the console and shipping them as
+`config/GLOE69/shader_keys.txt` is how the specialized shaders get built (T1/T2).
+
+**Not yet measured on hardware.** Yuzu is not the console: its CPU and GPU are not the Switch's,
+and the frame budget there is entirely different. The console numbers are the ones that matter,
+and they are still open.
 
 ---
 
@@ -582,9 +652,10 @@ $ ./build/host/tt baserom/game.iso            # boots; ~60 fps front-end, 30 fps
    the movies.
 7. **Is the game sound in the `.mib`/`.msb` system, or in the Bink files?** The `.bik` headers
    carry no `DSTS` audio track and no `none` fourcc in their first 64 KiB, which points to the
-   separate MIB/MSB system. The AX stand-in already mixes the game's command lists, and the log
-   shows 800 AX frames per 120 presented frames (≈ 2 AX frames per presented frame), so audio
-   *is* flowing — but which source is not yet identified.
+   separate MIB/MSB system. Audio *is* flowing — the log's AX counter climbs steadily (887 → 1,278
+   → 1,834 → 2,634 command lists over the first four reports, i.e. ~800 per 120 presented frames
+   once the movie is running) and the AX stand-in is mixing them — but which source is not yet
+   identified.
 8. **Is there a Two Towers decompilation project** to cross-check facts against? ROTK had one
    (`/cella/decomp/rotk`); there is no equivalent for GLOE69 yet, so every address here was read
    out of the binary itself.
