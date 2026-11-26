@@ -18,3 +18,10 @@
 8000551C memcpy
 # memmove: this game does not import one (no memmove symbol in the dtk analysis) — add it here if a
 # call site turns up.
+# The movie skip policy. fn_8004E21C is the game's own decision, made once per frame while a movie
+# plays: the mode says how the skip may happen (0 = the usual check, any of L/Z/Y/A/B/X/R/START held;
+# 2 = the A button; 1 and everything else = never skip). The long opening movie ("logos") is played
+# with mode 1, so the game refuses to skip it. With allow_all_movie_skips the refused case is handed
+# to the game's own mode-0 check: the player still presses the real button and the game performs its
+# normal teardown. No synthetic input, no forced termination, no timing changes.
+8004E21C movie_skip_policy

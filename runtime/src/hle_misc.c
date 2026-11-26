@@ -1,6 +1,7 @@
 /* Small native replacements shared by several SDK functions (config/GLOE69/hle.txt). Forked from the
  * ROTK port (MPL-2.0, see docs/PROVENANCE.md); the addresses are this game's own. */
 #include "runtime.h"
+#include "settings.h"
 
 /* hardware set-up/tear-down that has nothing to do natively; returns 0 */
 void hle_nop(Cpu* c) { c->r[3] = 0; }
@@ -36,6 +37,31 @@ void hle_memset(Cpu* c) {
  * turns up, add it to config/GLOE69/hle.txt and add hle_memmove here, with the game's own address
  * as f_<addr>_orig. */
 
-/* The ROTK port also replaces two movie-skip policy lookups here (ROTK addresses 0x800CC498 and
- * 0x800CC580). Two Towers' equivalents have not been found yet: search its own code for the
- * skip-button decision and add them here when they are (docs/PORTING_REFERENCE.md §5.6). */
+/* The movie skip policy (fn_8004E21C at 0x8004E21C): the game asks it, once per frame, whether the
+ * movie that is playing may be skipped. The mode says how: 0 = the game's usual check (any of
+ * L, Z, Y, A, B, X, R or START held), 2 = the A button alone, 1 = never skip, and so is every mode
+ * of 3 or more (and every negative mode). The long opening movie ("logos", played from
+ * fn_80125E84) uses mode 1, so the game refuses to skip it.
+ *
+ * With allow_all_movie_skips the refused case is handed to the game's own mode-0 check. The player
+ * still presses the real button and the game performs its normal teardown; no synthetic input, no
+ * forced playback termination and no timing changes are involved - the same rule the ROTK port
+ * follows for that game's own policy lookups. */
+void f_8004E21C_orig(Cpu* c);  /* the game's own code (generated): the skip decision at 0x8004E21C */
+static int g_skip_logged;      /* the refusal is logged once per movie */
+void hle_movie_skip_policy(Cpu* c) {
+    if (g_settings.allow_all_movie_skips) {
+        uint32_t mode = c->r[3];
+        if (mode != 0 && mode != 2) {
+            c->r[3] = 0;  /* the game would refuse: ask its usual check instead */
+            if (!g_skip_logged) {
+                g_skip_logged = 1;
+                rt_log("[movie] the game would not skip this movie; the skip button is accepted anyway"
+                       " (allow_all_movie_skips)");
+            }
+        } else {
+            g_skip_logged = 0;
+        }
+    }
+    f_8004E21C_orig(c);
+}

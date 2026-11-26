@@ -25,7 +25,8 @@ out of a reference project — paths are given so any agent can re-check.
 | Translator census green (no unhandled executed instruction) | **done** |
 | Host build (SDL2 + OpenGL) | **done** — `build/host/tt` |
 | **Game boots and runs in the runtime** | **done** — 60 fps front-end, then the opening Bink movie at 30 fps |
-| Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu**, not yet on the console |
+| Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu**, and deployed to the console (`sdmc:/switch/tt/`, hash-verified); the hardware run is open |
+| "Skip every movie" (the game's own button, every movie) | **done** — §5.7 |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
 | Widescreen camera patch | **not started** (the game's camera code has not been located) |
 | Per-account saves on the console | **not started** (the code is inherited and ready) |
@@ -234,6 +235,7 @@ game's own function; the game's own code stays available as `f_<address>_orig`.
 | `0x8012C560` | `__OSInitMemoryProtection` | its `RealMode` helper (`0x8012C548`) sets the MI protection registers from real mode and returns with `rfi`, which recompiled code cannot do |
 | `0x80005434` | `memset` | the SDK's byte-at-a-time routine; native on plain memory, the game's own code for hardware registers |
 | `0x8000551C` | `memcpy` | same |
+| `0x8004E21C` | `movie_skip_policy` | the game's own skip decision (§5.7); with `allow_all_movie_skips` on, a refused mode is handed to the game's own mode-0 check |
 
 `OSSaveContext` is not named by dtk; its address was found by structure (0x80 bytes immediately
 before `OSLoadContext`, as in every GameCube game) and is marked as such in
@@ -354,6 +356,56 @@ that a recompiled float path can differ in the last bits and still look fine.
 
 The front-end is comfortably 60 fps on the host. The movie is 30 fps *by design*.
 
+### 5.7 The movie-skip decision — this game's own, read out of the binary
+
+The game has **one** function that decides whether the movie that is playing may be skipped:
+`fn_8004E21C` at `0x8004E21C`. It is called from exactly one place, the movie loop
+`fn_8004D7C4` at `0x8004DA54`, once per frame, with the movie's *mode* in `r3`:
+
+| Mode | The game's own check | What it accepts |
+|---|---|---|
+| 0 | `fn_8011260C(port)` | any of **L, Z, Y, A, B, X, R, START** held (the press is consumed) |
+| 1 | — | **never skip** |
+| 2 | `fn_80112798(port, 12)` | the **A** button alone (index 12 = A) |
+| ≥ 3, or < 0 | — | **never skip** |
+
+The mode is the second argument of the movie player (`fn_8004D7C4(name, mode, …)`), which the
+movie names' callers pass:
+
+| Movie | Where it is played | Mode |
+|---|---|---|
+| `logos` (`lbl_804B69CC`) — **the long opening movie** | `fn_80125E84`, call at `0x801260F0` (`li r4, 0x1`) | **1 → unskippable** |
+| `attract` (`lbl_804B5750`) | `fn_8009A484`, calls at `0x8009B2D4` and `0x8009B3C4` (`li r4, 0x0`) | 0 → the usual button set |
+| the in-game FMV table (`lbl_801A2128`) | `fn_8009106C`, call at `0x8009911C` (`li r4, 0x0`) | 0 → the usual button set |
+
+The button masks come from this game's own table at `0x80189B08` (20 entries):
+`[1]=START, [6]=L, [7]=Z, [11]=Y, [12]=A, [13]=B, [14]=X, [16]=R`.
+
+So the complaint that started this work — "the opening movie is long and there is no way past it" —
+is the game **choosing** mode 1 for `logos`. The port's answer follows ROTK's rule: the player
+still presses the real button and the game performs its normal teardown. The native replacement
+`hle_movie_skip_policy` (`config/GLOE69/hle.txt`, `0x8004E21C movie_skip_policy`) rewrites a
+refused mode to 0 **only** when the setting `allow_all_movie_skips` is on, and then calls the
+game's own function unchanged. There is no synthetic input, no forced playback termination and no
+timing change.
+
+The retail build also contains a console-variable path: `fn_8004D7C4` looks up **`SKIPALLFMV`**
+(`0x8018264C`) through `fn_800EF52C` before it opens the file, and returns "skipped" when that
+variable exists and is non-zero. Whether the retail build registers that variable is unknown, so
+it is **not** the chosen implementation — the button path is the one the player actually has.
+
+**Measured A/B (host, 2026-11-26).** Same run, same scripted press (START at field 1800), the
+only difference the setting:
+
+| Run | Setting | What the log shows after the press |
+|---|---|---|
+| `/tmp/opencode/tt_skipA/run2.log` | `SR_ALLOW_ALL_MOVIE_SKIPS=1` | the movie ends: 1 → 121 → **233 → 505 draws/frame**, the game carries on |
+| `/tmp/opencode/tt_skipB/run.log` | off (the default) | nothing happens: the movie keeps playing at 30.0 fps, 1 draw/frame |
+
+The skip is the game's own: the press goes through the normal input path, the game reads it
+through its own button table, and the movie's own teardown runs. The runtime only changed the
+question it asked the game.
+
 ---
 
 ## 6. What had to be changed in the runtime, and why
@@ -390,8 +442,8 @@ disassembly, not assumed.
   the port's biggest performance risk area, and it is also its biggest simplification**: the movie
   decoder here is the game's own recompiled code, so its cost is the game's cost, not a native
   rewrite's.
-- **The movie-skip policy replacements** (`ROTK 0x800CC498` / `0x800CC580`). Two Towers' own skip
-  decision has not been located (§7, T4).
+- **The ROTK movie-skip policy replacements** (`ROTK 0x800CC498` / `0x800CC580`). Two Towers has its
+  own, at `0x8004E21C`, and it is this game's replacement that is in the port (§5.7).
 - **The ROTK display-library addresses** in the `[beat]` line (`0x8019D830`, `0x802515FC`, …).
 - **The Sonic Riders "Chaos Emerald gear" setting.**
 - **The `[dvd]` statics line** (the `dvd.c` statics' addresses are not known for this game, so it
@@ -442,10 +494,12 @@ Phases in order; each one ends with a measurement.
   `<yuzu>/sdmc/switch/tt/tt.nro` with the disc image at `…/tt/game.iso` and run for 75 s. The
   port's own log (`tt.log`) shows the whole stack working — deko3d's device and EFB, the VI
   interrupt, the DSP/AX mixer, the asynchronous disc reader — and the movie running at its own
-  30.0 fps with one draw per frame and 30 MB of the disc streamed (§9.5).
-- **Still to do:** run it on the console, deploy to `sdmc:/switch/tt/` (the folder is `tt`, not
-  `rotk`), verify by download and SHA-256, and measure there. Expect the Switch's limits to
-  differ from the host's; measure before optimising.
+  30.0 fps with one draw per frame and 30 MB of the disc streamed (§9.7).
+- **Deployed to the console** (2026-11-26): `/switch/tt/` was created, the NRO and the disc image
+  were uploaded with `/tmp/opencode/ftp.sh`, and the NRO was **downloaded back and hashed** — it is
+  byte-identical to the build (§9.6).
+- **Still to do:** run it on the console and measure there. Expect the Switch's limits to differ
+  from the host's; measure before optimising.
 - The Switch layer is inherited and ready: the SD-card paths, the log (`tt.log`), the per-account
   saves and the forwarder-proof account resolution all point at `sdmc:/switch/tt/`.
 
@@ -466,12 +520,18 @@ Phases in order; each one ends with a measurement.
 - Measure the movie's cost: how much of the frame is the decoder (the ROTK port's 1 ms sampler
   method is the tool for it — re-add it for the Bink functions).
 
-### T4 — The movie-skip policy *(not started)*
+### T4 — The movie-skip policy *(done 2026-11-26)*
 
-- Find this game's own skip-button decision (ROTK's was at `0x800CC498` / `0x800CC580`) and
-  decide whether the port should offer "skip every movie". **Never** script a skip into the
-  harness: the ROTK port's rule is that the movie plays to the end unless the game's own button
-  path is used.
+- The game's own decision is `fn_8004E21C` at `0x8004E21C`, called once per frame from the movie
+  loop `fn_8004D7C4` (`0x8004DA54`); the full table of modes and the movies' modes are in §5.7.
+- The port offers **"skip every movie"** the ROTK way: the setting `allow_all_movie_skips`
+  (`settings.ini`, or `SR_ALLOW_ALL_MOVIE_SKIPS=1` for one run) makes the native replacement
+  `hle_movie_skip_policy` hand a refused mode to the game's own mode-0 check. The player presses
+  the real button; the game performs its normal teardown.
+- **Never** script a skip into the harness: the movie plays to the end unless the game's own button
+  path is used. (The scripted press in the §5.7 measurement is a *button press*, not a skip.)
+- Measured A/B on the host: with the setting the press ends the opening movie, without it the
+  movie plays on (§5.7).
 
 ### T5 — Widescreen *(not started)*
 
@@ -592,7 +652,30 @@ SHA-256  6f2bce4ab117c84ae3e4021c99437e3d385a1b2d90e3dd2b12a3dcd7eed0163b
 Remember that the NRO's hash changes with the minute-resolution build stamp: a stamp-only
 difference is not a code change.
 
-### 9.5 The Switch build in yuzu (2026-11-26)
+### 9.5 The skip-policy A/B runs (host, 2026-11-26)
+
+| Run | SHA-256 | What it is |
+|---|---|---|
+| `/tmp/opencode/tt_skipA/run2.log` | `7264de40e6e9fff18a0cc4091b6cf032b4544521b25102c5b3361b07fda29bcc` | `SR_ALLOW_ALL_MOVIE_SKIPS=1`, START pressed at field 1800 → **the movie ends** |
+| `/tmp/opencode/tt_skipB/run.log` | `904eb281f8d1a87aa5dd8c25258be7a99610325f3d10be0544d486b26b340bd0` | the same press, the setting off → **the movie plays on** |
+| `/tmp/opencode/tt_skip1/run1.log` | `0d82cc9ce9118443831ae49b159c43b4e51dcbb0f64f3315b86bbea5fc861c94` | the setting on, no press → the movie plays on (the setting alone does nothing) |
+
+### 9.6 The console deployment (2026-11-26)
+
+The NRO was deployed to the console with `/tmp/opencode/ftp.sh` and **verified by downloading it
+back and hashing it** (ROTK's rule 8: never trust the copy on the console):
+
+| What | Value |
+|---|---|
+| Remote path | `/switch/tt/tt.nro` (the folder `/switch/tt` was created with `MKD /switch/tt`) |
+| Size on the console | 19,058,744 B (the same as the build) |
+| SHA-256 of the download | `28e32d294a79b55c836d2321b456189e857a2c67d5d415a1e529822c960139dd` — **identical to the build** |
+| The disc image | `/switch/tt/game.iso` (the port's own disc path on the Switch) |
+
+That NRO is the one with the skip-policy hook in it (the hash changed from §9.4's because the
+code changed; see the note about the build stamp above).
+
+### 9.7 The Switch build in yuzu (2026-11-26)
 
 The NRO was placed at `<yuzu>/sdmc/switch/tt/tt.nro` with the disc image at `…/tt/game.iso` and
 run under yuzu on `DISPLAY=:1` for 75 s. The port's own log
@@ -647,7 +730,9 @@ and they are still open.
 2. **Is any `throw` reachable?** (T7) — decides whether the C++ exception tables matter.
 3. **Does the game call `EXI2_*`?** (T8) — decides whether a second device API is needed.
 4. **Where is the camera-aspect code?** (T5) — needed for the wide modes.
-5. **Where is the skip-button decision?** (T4) — needed for the skip policy.
+5. **Is the `SKIPALLFMV` console variable registered in the retail build?** (§5.7) — the game's own
+   "skip every movie" switch; the port does not rely on it, but it would be the cleanest one if it
+   worked.
 6. **What are the unknown file formats?** (T9) — needed for anything that is not the front-end or
    the movies.
 7. **Is the game sound in the `.mib`/`.msb` system, or in the Bink files?** The `.bik` headers
