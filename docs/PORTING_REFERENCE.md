@@ -671,9 +671,16 @@ back and hashing it** (ROTK's rule 8: never trust the copy on the console):
 | Size on the console | 19,058,744 B (the same as the build) |
 | SHA-256 of the download | `28e32d294a79b55c836d2321b456189e857a2c67d5d415a1e529822c960139dd` — **identical to the build** |
 | The disc image | `/switch/tt/game.iso` (the port's own disc path on the Switch) |
+| `/switch/tt/env.txt` | `SR_ALLOW_ALL_MOVIE_SKIPS=1`, so the skip works on the console out of the box (read back and verified) |
 
 That NRO is the one with the skip-policy hook in it (the hash changed from §9.4's because the
 code changed; see the note about the build stamp above).
+
+**How to run it on the console:** put the NRO in `/switch/tt/`, the disc image next to it as
+`game.iso` (any `.iso`/`.gcm` in that folder is found), and (optionally) `env.txt` with
+`SR_ALLOW_ALL_MOVIE_SKIPS=1`. The port writes its log to `/switch/tt/tt.log` (the previous run is
+kept as `tt.prev.log`). `SR_WATCHDOG=<seconds>` in the same `env.txt` ends a run on its own;
+`SR_SHOTS=1` writes self-captures (`shot_<frame>.bmp`) for the pixel comparisons.
 
 ### 9.7 The Switch build in yuzu (2026-11-26)
 
