@@ -670,7 +670,7 @@ back and hashing it** (ROTK's rule 8: never trust the copy on the console):
 | Remote path | `/switch/tt/tt.nro` (the folder `/switch/tt` was created with `MKD /switch/tt`) |
 | Size on the console | 19,058,744 B (the same as the build) |
 | SHA-256 of the download | `28e32d294a79b55c836d2321b456189e857a2c67d5d415a1e529822c960139dd` — **identical to the build** |
-| The disc image | `/switch/tt/game.iso` (the port's own disc path on the Switch) |
+| The disc image | `/switch/tt/game.iso` — 1,459,978,240 B; **downloaded back from the console and hashed**: SHA-256 `1edd00d538ff301c6c46d67b2ae025f39d9a0ed5152b1011ee323da7d1b2fff2`, **identical to the player's disc image** |
 | `/switch/tt/env.txt` | `SR_ALLOW_ALL_MOVIE_SKIPS=1`, so the skip works on the console out of the box (read back and verified) |
 
 That NRO is the one with the skip-policy hook in it (the hash changed from §9.4's because the
