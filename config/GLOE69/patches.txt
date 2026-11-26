@@ -1,0 +1,11 @@
+# Code patches: ADDRESS before|after C-STATEMENT — the statement in the translator's terms
+# (c->r[n], c->f[n].ps0, ...; it is rewritten with the instruction's) and `decl C-DECLARATION`
+# lines for runtime globals the statements use (emitted into funcs.h).
+#
+# Patches are the native form of Dolphin's Gecko code hooks. The ROTK port uses one for the
+# widescreen cameras; this game's equivalent does not exist yet — find the Gecko code that sets the
+# camera aspect ratio in config/GLOE69/symbols.txt (the ROTK one was at 0x80015278) and add it here.
+#
+# Format:
+#   80015278 after { double k = g_aspect_scale; if (k != 1.0) { f6_0 = f6_1 = to_single(k); stf32(0x8107C0B0u, f6_0); } }
+#   decl extern double g_aspect_scale;

@@ -1,0 +1,20 @@
+# Native replacements handed to the recompiler: ADDRESS NAME turns f_ADDRESS into a call to the
+# runtime's hle_NAME(c), keeping the game's own code available as f_ADDRESS_orig.
+#
+# Every address below was read out of *this* game's binary (config/GLOE69/symbols.txt), never
+# copied from the ROTK port — the two games are different builds and every function moved.
+#
+# The two context-switch functions cannot be recompiled (they end by handing the CPU to another guest
+# thread); runtime/src/sched.c runs every guest thread as a host thread instead.
+8012AF20 OSSaveContext
+8012AFA0 OSLoadContext
+# Hardware initialisation with no native counterpart (its RealMode helper sets the MI protection
+# registers from real mode and returns with rfi, which recompiled code cannot do).
+# __OSInitMemoryProtection at 0x8012C560 calls RealMode at 0x8012C548.
+8012C560 nop
+# The SDK's byte-at-a-time routines: run natively on plain memory (runtime/src/hle_misc.c), with the
+# game's own code as the fallback for hardware registers and the locked cache.
+80005434 memset
+8000551C memcpy
+# memmove: this game does not import one (no memmove symbol in the dtk analysis) — add it here if a
+# call site turns up.

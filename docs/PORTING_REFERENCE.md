@@ -1,0 +1,590 @@
+# Two Towers Port Reference — everything established so far (2026-11-26)
+
+A single reference for the native port of *The Lord of the Rings: The Two Towers* (GameCube, disc ID
+**GLOE69**, USA rev 0). It records what was measured in the game's own binary and in the running
+port, the porting architecture, and the work still to do. Every claim below was measured or read
+out of a reference project — paths are given so any agent can re-check.
+
+> **Companion file:** `../AGENTS.md` holds the working rules and points here for detail.
+> **Provenance:** [`PROVENANCE.md`](PROVENANCE.md) — the fork chain and the MPL-2.0 obligations.
+> **Source of the skeleton:** the ROTK port (`/cella/decomp/rotk-port`), whose own reference is
+> `/cella/decomp/rotk-port/docs/PORTING_REFERENCE.md`; the Two Towers feasibility pass that
+> preceded this tree is recorded in
+> `/cella/decomp/rotk-port/docs/TWO_TOWERS_PORT_NOTES.md`.
+> **Disc image:** the player's own dump, never committed. `baserom/game.iso` →
+> `/cella/Games/GameCube/Lord of the Rings, The - The Two Towers (USA).iso`.
+
+---
+
+## 1. Status
+
+| Milestone | State |
+|---|---|
+| Disc accepted, `main.dol` identified and hashed | **done** |
+| `dtk dol split` of the whole DOL | **done** (needs dtk ≥ 1.9.0) |
+| Translator census green (no unhandled executed instruction) | **done** |
+| Host build (SDL2 + OpenGL) | **done** — `build/host/tt` |
+| **Game boots and runs in the runtime** | **done** — 60 fps front-end, then the opening Bink movie at 30 fps |
+| Switch build (`tt.nro`) | **not started** (devkitPro not set up in this tree yet) |
+| Pixel-exact DFF comparison against Dolphin | **not started** |
+| Widescreen camera patch | **not started** (the game's camera code has not been located) |
+| Per-account saves on the console | **not started** (the code is inherited and ready) |
+| C++ exception support | **not started** (3 registered handlers; unreachable in practice, probably) |
+| `EXI2_*` device API | **not started** (8 SDK functions present; not known to be called) |
+
+**The headline:** the game boots, plays its front-end at 60 fps, and plays its opening Bink movie
+at 30 fps — *with no Bink work at all*, because the movie decoder is ordinary game code that the
+translator recompiles like everything else. The movie's picture is *animating* (measured: 3–7 % of
+the pixels change between consecutive captured frames), but it has **not** yet been compared against
+Dolphin's, so "plays" does not yet mean "correct".
+
+---
+
+## 2. The game, measured
+
+### 2.1 Identity
+
+```
+disc image     /cella/Games/GameCube/Lord of the Rings, The - The Two Towers (USA).iso
+game code      GLOE69        revision 0        maker code 0x69 ("EA")
+sys/main.dol   1,863,072 bytes
+               SHA-1   3b3d6d54ee8a6735d8c0cdf980b37eed7e780465
+               SHA-256 b8cc6cf5cf52b7ab1728347ec1bc19ec7bbaea65586bbf299e2c707db0f504b0
+entry point    0x80003140 (__start)
+REL modules    none — a single DOL, like ROTK
+FST            17,285 bytes, 680 files
+```
+
+`dtk disc info` reports the disc as **lossless** (no scrambling anomalies).
+
+### 2.2 Memory map (from `config/GLOE69/symbols.txt`)
+
+| Section | Range | Notes |
+|---|---|---|
+| `.init` | `0x80003100`–`0x800055F0` | the SDK's startup code and the ROM copy tables |
+| `.text` | `0x800056C0`–`0x80180D80` | |
+| `.rodata` | `0x80181300`–`0x8018F260` | |
+| `.data` | `0x8018F660`–`0x801C6A10` | |
+| `.bss` | `0x801C6A80` + `0x2F062C` → `0x804B70AC` | ~2.9 MiB of zeroed data |
+| `.sdata` | `0x804B2E80`–`0x804B3378` | |
+| `.sbss` | `0x804B3380`–`0x804B41E8` | |
+| `.sdata2` | `0x804B4200`–`0x804B7070` | |
+| `.sbss2` | `0x804B7080`–`0x804B70A8` | the stack lives above this (`_stack_addr`) |
+
+The whole guest image fits in MEM1 (24 MiB) with room to spare, so the runtime's guest window
+(`MEM1 0x01800000`, backed `GUEST_RAM_SIZE 0x01C00000`) covers it unchanged.
+
+### 2.3 Disc contents
+
+```
+FMV/       36 × .bik    546.5 MiB   Bink 1.x movies, 640×448 or 640×480, 29.97 fps
+SOUND/    534 files     505 .mib + 14 .msb + 14 .msh + 1 .hdl
+Worlds/    70 files     14 each of .bfa .bfc .bfg .bfi .bfl
+UI/        23 × .BFF
+NGC/       13 files     12 .GBI + 1 .GPS
+MemCard/    2 × .tpl     MCBanner.tpl, MCIcn5a3.tpl
+root/      lang.cfg, opening.bnr
+```
+
+The semantics of `.bfa/.bfc/.bfg/.bfi/.bfl`, `.BFF`, `.mib/.msb/.msh`, `.GBI`, `.GPS` and `.tpl` are
+**not known** — they are this game's own formats (the same studio shipped them in both ROTK and
+Two Towers). Each is a work item in §7.
+
+### 2.4 SDK surface: what is different from ROTK
+
+176 SDK-named functions in this DOL (ROTK: 162). The difference is what matters:
+
+**Only in Two Towers (20):**
+
+| Address | Symbol | Why it matters |
+|---|---|---|
+| `0x801520AC`/`0x80152124`/`0x8015221C` | (3 `eti` handlers) | **C++ exception tables** — new for this port |
+| `0x801529E8` / `0x801529B4` | `__init_cpp_exceptions` / `__fini_cpp_exceptions` | the Metrowerks EH ABI |
+| `0x80152C70` / `0x80152C3C` / `0x80152064` | `__register_fragment` / `__unregister_fragment` / `__register_global_object` | static-initialisation bookkeeping |
+| `0x8015E614`…`0x8015E650` | `EXI2_Init/Poll/ReadN/WriteN/Reserve/Unreserve/EnableInterrupts` | the **EXI2** device API (8 functions) |
+| `0x8015E8B4`…`0x8015EA30` | `DBOpen/Read/Write/Close/QueryData/InitComm/InitInterrupts` | MetroTRK debug stubs |
+| `0x801291F4` | `OSGetConsoleType` | |
+
+**Only in ROTK (6):** `EXIClearInterrupts`, `EXIGetID`, `OSGetGbsMode`, `OSSetGbsMode`,
+`__OSEnableBarnacle`, `__OSFPRInit`.
+
+Every function moved between the two games: the ROTK addresses are worthless here, and
+`runtime/src/game_addrs.h` was written from this game's own symbol table (§6.1).
+
+### 2.5 The one tool bug that blocks this game — and its fix
+
+The ROTK port pins **decomp-toolkit 1.8.3**, because its frozen `config/GKLE69` split was
+generated with it. **1.8.3 cannot split GLOE69:**
+
+```
+$ dtk dol split config/GLOE69/config.yml build/GLOE69
+ WARN module{main}: Failed to locate extab/etabindex: Failed to locate section @ 0x80005618
+ INFO Initial analysis completed (found 5625 functions)
+Failed: While processing object 'main.dol' (module ID 0)
+    Failed to find extab section
+```
+
+**Root cause** (dtk `src/util/dol.rs`, `locate_extab_extabindex`): for every *data* section dtk
+scans backwards for the Metrowerks `_eti_init_info` structure, starting at
+
+```rust
+let mut addr = dol_section_end - (ETI_INIT_INFO_SIZE * (num_text_sections + 1)) as u32;
+```
+
+With one text section and `ETI_INIT_INFO_SIZE = 48`, that is `dol_section_end − 48`. For GLOE69
+the end of `.text` is `0x80005620`, so the scan starts at `0x80005618` — **8 bytes before**
+`.data2` begins, in the hole between `.init` and `.data2`. Upstream clamps the scan to the section
+(`… .max(dol_section_start)`) in **1.9.x** and skips a failed candidate instead of abandoning the
+whole analysis.
+
+**Fix:** this port pins **dtk 1.9.1** (`tools/fetch_dtk.py`, SHA-256
+`a8e4114589f206f5aec3ef4ae312ced3577357f8d7fb76b9eb0678694fd87d38`), which splits GLOE69 cleanly
+into **142 objects / 10,396 symbols / 5,625 functions**.
+
+> **The ROTK port must stay on 1.8.3.** Its frozen split was generated with it; changing that pin
+> would invalidate its reproducibility. The two ports therefore have *different* dtk pins, on
+> purpose, and neither may borrow the other's.
+
+---
+
+## 3. The translator: unchanged, and green on this game
+
+`tools/recomp/gcrecomp.py` was copied from the ROTK port **unmodified** and translates the whole
+Two Towers DOL. The census (`tools/census.py`) is the gate: *no executed instruction may be
+unhandled*.
+
+```
+functions: 5635 (fixpoint rounds 1)
+files: 20
+jump tables: 79, case targets: 858
+switch dispatches without a jump table: 1  80152364
+CR writers rewritten: 25180
+leaf functions in locals: 1962
+non-leaf in locals: 3657
+functions with a register summary: 3102
+round25 multiplier operands: 8731, left out as already single precision: 8090
+unhandled instruction kinds: 1649 × op=0 (zero/data words inside function ranges, never run)
+                          +   1 × op19 xo=569 (mffs: FPSCR's FPCC field, a known caveat)
+native replacements: 5
+```
+
+The 14 unhandled **non-zero** words are all data:
+
+```
+0x800033FC  gTRKInterruptVectorTable   label
+0x80005574…0x800055E0  _rom_copy_info  (10 words)
+0x800055F4…0x80005604  _bss_init_info  (3 words)
+```
+
+**Census result: green.** No real code is unhandled.
+
+The translator's one game-specific assumption — that a leaf function's register file is read back
+in full after `bl`, although the EABI does not promise it (`tools/recomp/leaflocal.py`) — was
+derived from ROTK's Metrowerks-built code. Both games come from the same compiler and studio, so
+the behaviour is expected to hold; **it has not been re-verified for this game** (§7, T2).
+
+---
+
+## 4. The porting architecture
+
+### 4.1 What kind of port this is
+
+A **static recompilation**: the game's PowerPC code is translated ahead of time into C, compiled
+for the host, and run by a runtime that emulates the GameCube's hardware (CPU, threads, interrupts,
+GX/GPU, VI, DVD, EXI+CARD, SI/PAD, DSP/AX audio). The game's own code decides everything; the
+runtime only provides the machine. There is no source-level port and no game data in the tree.
+
+Two consequences decide the whole work plan:
+
+1. **Anything the game does that the runtime lacks stops the game.** The list of SDK functions the
+   game calls is the to-do list.
+2. **Anything the runtime emulates inexactly shows up as a visual or timing difference.** The
+   method for finding those is a pixel-exact comparison against Dolphin (§5).
+
+### 4.2 The layers
+
+```
+  build/gen/code_*.c     the game, translated to C (5,635 functions, 20 files)
+  build/gen/table.c      the call table and the entry point
+  runtime/               the emulated GameCube
+    src/cpu.c            the PowerPC interpreter core (ppc.h models Gekko exactly)
+    src/sched.c          guest threads and interrupts, each guest thread a host thread
+    src/gx_*.c           the GX/GPU pipeline: FIFO, textures, TEV, EFB, the draw list
+    src/vi.c             the video interrupt and the frame pacing
+    src/di.c disc.c      the DVD: the disc image, the asynchronous reader, the DI registers
+    src/dsp.c ax.c       the DSP and the AX audio mixer (a stand-in for the microcode)
+    src/exi.c            the memory card and the EXI device
+    src/si.c             the controllers
+    src/account_files.c  per-account save files (the Switch's own saves are per title)
+    src/platform/{host,switch}/   the window, the renderer, the files, the account
+```
+
+### 4.3 The native replacements (`config/GLOE69/hle.txt`)
+
+`ADDRESS NAME` in `hle.txt` makes the translator call the runtime's `hle_NAME(c)` instead of the
+game's own function; the game's own code stays available as `f_<address>_orig`.
+
+| Address | Name | Why |
+|---|---|---|
+| `0x8012AF20` | `OSSaveContext` | cannot be recompiled (it hands the CPU to another guest thread) |
+| `0x8012AFA0` | `OSLoadContext` | same |
+| `0x8012C560` | `__OSInitMemoryProtection` | its `RealMode` helper (`0x8012C548`) sets the MI protection registers from real mode and returns with `rfi`, which recompiled code cannot do |
+| `0x80005434` | `memset` | the SDK's byte-at-a-time routine; native on plain memory, the game's own code for hardware registers |
+| `0x8000551C` | `memcpy` | same |
+
+`OSSaveContext` is not named by dtk; its address was found by structure (0x80 bytes immediately
+before `OSLoadContext`, as in every GameCube game) and is marked as such in
+`runtime/src/game_addrs.h`.
+
+---
+
+## 5. How correctness is measured
+
+### 5.1 The DFF capture-and-compare loop
+
+`runtime/src/gx_dff.c` records the game's **GX FIFO** (the exact command stream the real GX
+hardware would receive) for a chosen VI field, into a `.dff` file. The same file can then be
+replayed with no disc, no boot code and no game (`SR_DFFPLAY=<file>`), which makes the renderer
+testable in isolation.
+
+The comparison is **against Dolphin**, running the same disc on the real emulator with the same
+frame, capturing its output, and diffing the pictures numerically. The rules the ROTK port
+established (and this port inherits):
+
+- **Compare pixels, not impressions.** A screenshot is analysed programmatically (dimensions,
+  colour histogram, per-pixel difference count); it is never judged by eye.
+- **4:3 must stay byte-identical.** Any wide-mode change is opt-out through the settings.
+- **Specialized and ubershader are compared separately** — they are two different code paths
+  through the renderer, and a bug in one does not excuse the other.
+- The window manager's tiling gets in the way (the WM tiles the window to 954×1008), so the host
+  test hook **`SR_SHOT_SIZE=WxH`** fixes the presented size for byte-identical captures. It is
+  off by default and is absent from the Switch build.
+
+### 5.2 The reference captures for this game
+
+**Not yet made.** The first DFF capture for GLOE69 is the next measurement (§7, T3).
+
+### 5.3 What the boot already shows (measured, 2026-11-26)
+
+The host build was run against the player's disc with `SR_BEAT=1` and a watchdog:
+
+```
+[disc] …/The Two Towers (USA).iso: GLOE69 "The Two Towers", FST 17285 bytes
+[load] main.dol: entry 80003140, bss 801C6A80+2F062C
+[card] slot A: new formatted card saves/card_a.raw (59 blocks)
+[boot] 5635 recompiled functions, 5 native replacements; starting at 80003140
+[irq] VI handler 801332E4
+[gl] vsync on
+[dsp] task boot: IRAM image 801B4EC0 (7968 bytes), entry 0010; using the AX stand-in
+[ax] first command list at 80496960 (384 words)
+[audio] SDL output at 32000 Hz
+```
+
+So, on the first try, with no game-specific work beyond the address table:
+
+- the **DOL loads** and the game's own `__start` runs;
+- the **VI interrupt** fires and the frame pacing works;
+- the **DSP** boots from the game's own IRAM image and the AX stand-in mixes the audio;
+- the **DVD** streams the disc asynchronously;
+- the **GX** pipeline compiles specialized shaders and draws.
+
+### 5.4 The measured boot timeline
+
+From the long host run (`/tmp/opencode/tt_boot1/tt_long.log`, SHA-256
+`d7a8c1455a269610d2932e9cd1d53c642a942955e5d0acaa8cda640a125a5609`):
+
+| Presented frames | What the log shows | `[perf]` reading |
+|---|---|---|
+| 1–240 | the front-end: **373 then 302 draws/frame**, shaders compiled | 59.4 fps |
+| ~240–360 | the picture goes fully black; the draw count collapses to **2/frame** | 43.1 fps |
+| ~360 onwards | the **opening Bink movie** plays: **1 draw/frame** (a full-screen quad) at the movie's own rate | 30.0 fps |
+
+The 30.0 fps is the Bink rate (29.97 fps) — the game is running the movie at its native speed, not
+at the display's 60.
+
+### 5.5 The Bink movie is really being decoded — measured
+
+Three independent pieces of evidence:
+
+1. **The disc reads are inside `FMV/mont.bik`.** Mapping every `dvd start` offset in the log
+   through the disc's FST puts all of them inside that one file (35,988,068 bytes), at increasing
+   offsets (+`0x12C841C`, +`0x12C941C`, +`0x12CA41C`, …) — a sequential stream, not a seek.
+2. **The draw count is 1 per frame** and the presented rate is exactly the movie's.
+3. **The picture changes.** Capturing eight frames four apart during the movie
+   (`/tmp/opencode/tt_boot1/tt_movie.log`, SHA-256
+   `ce851ab0e90ce2c0d165656e3e1c48c71ff31c424c455865d8306b11b6e661e2`) and diffing them
+   numerically:
+
+   | frame | non-black | mean RGB | changed vs. the previous capture |
+   |---|---|---|---|
+   | 700 | 71.0 % | 11, 9, 40 | — |
+   | 704 | 71.0 % | 11, 10, 41 | 4.8 % |
+   | 708 | 71.0 % | 11, 10, 43 | 5.7 % |
+   | 712 | 71.0 % | 12, 11, 44 | 5.3 % |
+   | 716 | 71.0 % | 11, 10, 43 | 6.3 % |
+   | 720 | 71.0 % | 11, 10, 42 | 6.6 % |
+   | 724 | 71.0 % | 10, 9, 42 | 3.9 % |
+   | 728 | 71.0 % | 10, 9, 43 | 3.1 % |
+
+   A still picture would diff 0.0 %; 3–7 % of the pixels changing per four frames, with a slowly
+   drifting mean colour, is an animating video.
+
+**This is the single most important result of the feasibility pass.** Two Towers' movies are Bink,
+and the DOL carries **its own Bink decoder** (the strings `BinkOpen` and `Not a Bink file.` are in
+the binary) while dtk recognises **no** Bink SDK symbols. So the decoder is ordinary game code:
+the translator recompiles it like anything else and it runs. The movie path needs **no native
+work at all** — only verification that the picture is *correct*.
+
+**Caveat, stated plainly:** "the movie plays and animates" is not "the movie is pixel-correct".
+The Bink decoder's arithmetic is the game's own; whether the runtime's Gekko emulation reproduces
+it exactly is exactly what §5.1's DFF comparison will decide. The ROTK port learned the hard way
+that a recompiled float path can differ in the last bits and still look fine.
+
+### 5.6 The frame rates, measured
+
+```
+[perf] 59.4 fps, 59.9 retraces/s, 373 draws/frame, 11 MB disc, 887 AX frames, 13 textures
+[perf] 59.4 fps, 59.9 retraces/s, 302 draws/frame, 11 MB disc, 1278 AX frames, 13 textures
+[perf] 43.1 fps, 59.9 retraces/s, 2 draws/frame, 20 MB disc, 1834 AX frames, 19 textures
+[perf] 30.0 fps, 59.9 retraces/s, 1 draws/frame, 21 MB disc, 2634 AX frames, 19 textures
+```
+
+The front-end is comfortably 60 fps on the host. The movie is 30 fps *by design*.
+
+---
+
+## 6. What had to be changed in the runtime, and why
+
+The runtime is the ROTK port's, forked. Every change is listed in
+[`PROVENANCE.md`](PROVENANCE.md); the ones with a reason are here.
+
+### 6.1 The address table (`runtime/src/game_addrs.h`)
+
+Every value was read out of **this** game's binary, never copied from ROTK's.
+
+| Name | Value | How it was found |
+|---|---|---|
+| `OS_INTERRUPT_TABLE_PTR` | `0x804B3E20` | `__OSSetInterruptHandler` (`0x8012BB68`) does `lwz r3, InterruptHandlerTable_804B3E20@sda21(r0)` |
+| `OS_RUNQUEUE` | `0x80492DD8` | `__OSThreadInit` (`0x8012D9E4`): `lis r3, RunQueue_80492DD8@ha` |
+| `OS_IDLE_CONTEXT` | `RunQueue + 0x730` | the same function: `addi r3, r28, 0x730` → `__OSIdleContext` |
+| `OS_DEFAULT_THREAD` | `RunQueue + 0x418` | `addi r31, r28, 0x418` → `__OSDefaultThread` |
+| `OS_RUNQUEUE_BITS` / `_HINT` / `OS_RESCHEDULE` | `0x804B3E70` / `0x804B3E74` / `0x804B3E78` | named symbols |
+| `FN_OSSaveContext` | `0x8012AF20` | by structure: 0x80 bytes immediately before `OSLoadContext` (`0x8012AFA0`) |
+| `FN_OSLoadContext` | `0x8012AFA0` | named symbol |
+| `FN_DecrementerExceptionCallback` | `0x80129FE8` | named symbol |
+| `FN_OSReschedule` | `0x8012E064` | named symbol |
+
+The `RunQueue` offsets (`+0x418` for the default thread, `+0x730` for the idle context, and the
+OSThread field offsets `state +0x2C8`, `suspend +0x2CC`, `priority +0x2D0`, `queue +0x2DC`) are the
+SDK's struct layout and are the same in both games — but they were *confirmed* in this game's
+disassembly, not assumed.
+
+### 6.2 What was removed (it belongs to ROTK, not to this game)
+
+- **The Sofdec HLE kernels.** ROTK replaced 12 Sofdec decoder kernels with native float32 code
+  (`tools/gen_hle_sofdec.py`, `config/GKLE69/hle_sofdec.txt`). Two Towers has no Sofdec, so the
+  generator, the kernel set, the per-entry profiler and the 1 ms sampler are all gone. **This is
+  the port's biggest performance risk area, and it is also its biggest simplification**: the movie
+  decoder here is the game's own recompiled code, so its cost is the game's cost, not a native
+  rewrite's.
+- **The movie-skip policy replacements** (`ROTK 0x800CC498` / `0x800CC580`). Two Towers' own skip
+  decision has not been located (§7, T4).
+- **The ROTK display-library addresses** in the `[beat]` line (`0x8019D830`, `0x802515FC`, …).
+- **The Sonic Riders "Chaos Emerald gear" setting.**
+- **The `[dvd]` statics line** (the `dvd.c` statics' addresses are not known for this game, so it
+  printed whatever was at address 0).
+
+### 6.3 What was kept (it is game-independent)
+
+- The **whole device runtime**: CPU, threads, interrupts, GX, VI, DVD, DSP/AX, EXI/CARD, SI/PAD.
+- The **per-account save scheme** (`runtime/src/account_files.c`): one memory-card image per
+  account, named by UID, with the shared `card_a.raw` / `settings.ini` as the template and
+  fallback, and the claim recorded in `saves/card_a.owner`.
+- The **forwarder-proof account resolution** (`runtime/src/platform/switch/platform_switch.c`):
+  `envGetUserIdStorage` → the account-service chain → the single-profile fallback → the system
+  picker (`SR_ACCOUNT_PICK=1`) → the `SR_UID` override. The Switch's own save data is per *title*,
+  so a forwarder cannot give accounts separate progress; this port's file-based card can.
+- The **frame pacing** (delta-time, never an unpaced VI turbo) and the **DFF capture/replay**.
+- The **diagnostics** (`[beat]`, `[perf]`, `[hitch]`, `SR_WATCH`, `SR_WATCHDOG`, `SR_PEEK`,
+  `SR_POKE`, `SR_DITRACE`, `SR_CPLOG`, `SR_DRAWDUMP`, `SR_PROFILE_WINDOW`, `SR_SCREENSHOT`,
+  `SR_SHOT_SIZE`, `SR_SKIPSCAN`, `SR_SAME`, `SR_GX_SYNC`, `SR_DFFPLAY`, `SR_PERFTEST`,
+  `SR_INPUT`, `SR_ACCOUNT_TEST`, `SR_CLOCKBENCH`).
+
+### 6.4 The one thing that is still ROTK's and must not be trusted blindly
+
+`runtime/src/gx_render.c` contains three game-specific branches inherited from ROTK, all now
+marked `TT_PORT` and documented as *not surveyed for this game*:
+
+1. **the wide-screen anchoring** — which 2D blocks move to the screen edges. ROTK derived it from
+   its own pixel diffs; Two Towers' HUD is unknown;
+2. **the "a textured draw is never stretched" rule** — derived from ROTK's text pages;
+3. **the movie-draw detector** — ROTK detected its own six-stage YUV composite; Two Towers' Bink
+   draw pattern is unknown, so the detector currently returns 0 (a movie quad would be treated as
+   ordinary art).
+
+All three must be re-derived from this game's own pixel diffs before the wide modes are trusted.
+
+---
+
+## 7. The work still to do
+
+Phases in order; each one ends with a measurement.
+
+### T1 — Switch bring-up *(not started)*
+
+- Set up devkitPro in this tree (the ROTK port's `build/ext/devkitpro/` is a separate install; do
+  **not** change the ROTK pin).
+- `python3 configure.py --target switch --devkitpro <dkp>` → `build/switch/tt.nro`.
+- Deploy to `sdmc:/switch/tt/` (the folder is `tt`, not `rotk`), verify by download and SHA-256.
+- Expect the Switch's own limits to differ from the host's; measure before optimising.
+
+### T2 — Verify the emulator against Dolphin *(not started)*
+
+- Capture a DFF for a front-end frame and for a movie frame.
+- Run the same disc in Dolphin (Vulkan, `DISPLAY=:1`) and capture the same frames.
+- Diff the pictures numerically; fix the differences in the runtime, not in the game.
+- The two things most likely to differ: the Bink decoder's arithmetic (recompiled double
+  precision vs. the hardware's paired-single) and the TEV/EFB path (ROTK needed four rounds of
+  fixes there — see its reference §5).
+
+### T3 — The Bink path *(no implementation needed; verification only)*
+
+- Confirm the decoder's output pixel-for-pixel against Dolphin (§7/T2).
+- If the arithmetic differs, the fix is in `runtime/src/gekko_fp.c` / `ppc.h` (the Gekko's
+  paired-single rounding), **not** in a native decoder.
+- Measure the movie's cost: how much of the frame is the decoder (the ROTK port's 1 ms sampler
+  method is the tool for it — re-add it for the Bink functions).
+
+### T4 — The movie-skip policy *(not started)*
+
+- Find this game's own skip-button decision (ROTK's was at `0x800CC498` / `0x800CC580`) and
+  decide whether the port should offer "skip every movie". **Never** script a skip into the
+  harness: the ROTK port's rule is that the movie plays to the end unless the game's own button
+  path is used.
+
+### T5 — Widescreen *(not started)*
+
+- Find this game's camera-aspect code (ROTK's was at `0x80015278`) and add it to
+  `config/GLOE69/patches.txt`.
+- 4:3 must stay byte-identical to the 4:3 reference captures; the wide modes are opt-out.
+
+### T6 — Per-account saves on the console *(not started; code is ready)*
+
+- Run the account matrix on the console: account A → save progress → account B → separate file
+  and separate progress → back to A → progress intact → one launch without a selectable account →
+  the shared-file fallback.
+- Decide whether `SR_ACCOUNT_PICK=1` stays in the console's `env.txt` (the forwarder's picker
+  already supplies the preselected user).
+
+### T7 — The C++ exception tables *(probably unnecessary)*
+
+Three registered handlers (`0x801520AC`, `0x80152124`, `dtor_8015221C`) and the Metrowerks EH ABI
+(`__init_cpp_exceptions`). The cheap question first: **is any `throw` reachable?** If not, the
+tables are dead weight and the OS exception API is never needed. If it is, the runtime needs the
+MW EH ABI — real work.
+
+### T8 — The `EXI2_*` device API *(unknown)*
+
+Eight functions at `0x8015E614`–`0x8015E650`. Find out whether the game calls them; if it does,
+what device is behind them.
+
+### T9 — The unknown data formats *(not started)*
+
+`.bfa/.bfc/.bfg/.bfi/.bfl` (14 sets), `.BFF` (23), `.mib/.msb/.msh` (505 + 14 + 14), `.GBI` (12),
+`.GPS`, `.tpl` (2). Each is the game's own format; the cheapest route is to find the code that
+reads them (the DOL's strings and the FST's directory names point at the readers).
+
+### T10 — The remaining runtime addresses *(not started)*
+
+The `dvd.c` statics, the display-library struct and the retrace callbacks, the SOUND/DSP mailbox
+and the AI/DSP handshake — all read out of this game's binary, as §6.1 was.
+
+---
+
+## 8. The lessons from ROTK that this port inherits
+
+These are the rules the ROTK port paid for. They are listed because each one cost real time there.
+
+1. **Never unpaced VI turbo, never a scripted movie skip.** The frame pacing is delta-time; the
+   movie plays to the end unless the game's own skip button is used.
+2. **A per-call profiler is not free.** ROTK's HLE entry profiler cost **43–70 ms per frame** at
+   ~241,000 calls/frame — it cost more than the thing it measured. It was replaced by a **1 ms
+   statistical sampler** that reads a counter the CPU core already writes: zero hot-path cost.
+   Anything measured here must be measured the same way.
+3. **The first counter window must cover the whole startup.** ROTK's first `[perf]` block
+   covered 240 frames and the rest 120; the counters are read and reset in the same place.
+4. **A negative residual is information, not a bug.** The `[hitch]` residual is printed unclamped:
+   a negative value means the measured parts overlapped.
+5. **A "guest residual" is not exclusive CPU.** It includes waits. Never label it decoder time.
+6. **Compare the reader's completion against the scheduled TCINT deadline**, not against when the
+   timer was noticed.
+7. **Serialize the profiler's own snapshots**, and exclude the profiler's own output from the next
+   interval.
+8. **Deploy by downloading and hashing**, never by trusting the copy on the console.
+9. **The NRO hash changes with the minute-resolution build stamp.** Stamp-only differences are not
+   code changes.
+10. **4:3 output stays byte-identical**; every wide-screen behaviour is opt-out.
+11. **Screenshots are analysed programmatically**, never judged by eye.
+12. **The per-account scheme is path selection only** — no save-format change, so the host build
+    and the Switch build share the code and the game's save stays a plain memory-card image.
+
+---
+
+## 9. The artifact appendix
+
+Everything below is reproducible from this tree; the paths are given so it can be re-checked.
+
+### 9.1 The binary
+
+| What | Value |
+|---|---|
+| `sys/main.dol` | 1,863,072 B |
+| SHA-1 | `3b3d6d54ee8a6735d8c0cdf980b37eed7e780465` |
+| SHA-256 | `b8cc6cf5cf52b7ab1728347ec1bc19ec7bbaea65586bbf299e2c707db0f504b0` |
+| entry | `0x80003140` |
+| dtk | 1.9.1, SHA-256 `a8e4114589f206f5aec3ef4ae312ced3577357f8d7fb76b9eb0678694fd87d38` |
+
+### 9.2 The census (2026-11-26)
+
+`python3 tools/census.py` → **green**; the numbers are in §3. The report itself is
+`build/gen/report.txt` (generated, never committed).
+
+### 9.3 The boot runs (2026-11-26, host)
+
+| Artifact | SHA-256 |
+|---|---|
+| `/tmp/opencode/tt_boot1/tt.log` (25 s, watchdog) | `f80e7a8148c905da2805bac60355d0e3e3bc8932b77622b46f2af41ecdbe7dab` |
+| `/tmp/opencode/tt_boot1/tt_long.log` (120 s, the timeline of §5.4) | `d7a8c1455a269610d2932e9cd1d53c642a942955e5d0acaa8cda640a125a5609` |
+| `/tmp/opencode/tt_boot1/tt_movie.log` (the movie frames of §5.5) | `ce851ab0e90ce2c0d165656e3e1c48c71ff31c424c455865d8306b11b6e661e2` |
+
+The screenshots they produced are in `/cella/decomp/tt-port/build/shot_*.png` (generated, gitignored).
+
+### 9.4 The build
+
+```
+$ python3 tools/census.py                     # dtk split + translate + census: green
+$ python3 configure.py --target host
+$ ninja -C build/host                         # 57 targets, no errors
+$ ./build/host/tt baserom/game.iso            # boots; ~60 fps front-end, 30 fps movie
+```
+
+---
+
+## 10. Open questions
+
+1. **Is the Bink picture pixel-correct?** (T2) — the one thing that decides whether the movie
+   path needs work.
+2. **Is any `throw` reachable?** (T7) — decides whether the C++ exception tables matter.
+3. **Does the game call `EXI2_*`?** (T8) — decides whether a second device API is needed.
+4. **Where is the camera-aspect code?** (T5) — needed for the wide modes.
+5. **Where is the skip-button decision?** (T4) — needed for the skip policy.
+6. **What are the unknown file formats?** (T9) — needed for anything that is not the front-end or
+   the movies.
+7. **Is the game sound in the `.mib`/`.msb` system, or in the Bink files?** The `.bik` headers
+   carry no `DSTS` audio track and no `none` fourcc in their first 64 KiB, which points to the
+   separate MIB/MSB system. The AX stand-in already mixes the game's command lists, and the log
+   shows 800 AX frames per 120 presented frames (≈ 2 AX frames per presented frame), so audio
+   *is* flowing — but which source is not yet identified.
+8. **Is there a Two Towers decompilation project** to cross-check facts against? ROTK had one
+   (`/cella/decomp/rotk`); there is no equivalent for GLOE69 yet, so every address here was read
+   out of the binary itself.

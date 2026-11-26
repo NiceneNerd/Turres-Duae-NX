@@ -1,0 +1,36 @@
+# The Lord of the Rings: The Two Towers (GameCube, GLOE69) — dtk analysis config
+#
+# Consumed by `dtk dol split` (see tools/fetch_dtk.py for the pinned version). It
+# reads the game from the disc image and writes config/GLOE69/{symbols,splits}.txt
+# (generated files, never committed) plus the reference objects under build/.
+#
+# NOTE the dtk version: GLOE69 needs decomp-toolkit >= 1.9.0. The 1.8.3 scan for
+# the Metrowerks exception table starts at (section_end - 48) without clamping to
+# the section, which for GLOE69 lands in the hole between .init and .data2
+# (0x80005618) and aborts the split with "Failed to find extab section".
+# The ROTK port stays on 1.8.3 because its frozen split was generated with it.
+
+name: main
+# Path to the main.dol file, relative to object_base, via dtk's VFS.
+object: sys/main.dol
+# SHA-1 of main.dol, verified on every split.
+hash: 3b3d6d54ee8a6735d8c0cdf980b37eed7e780465
+# dtk searches this directory for disc images (ISO, RVZ, ...) and extracts objects.
+object_base: orig/GLOE69
+# Extract objects from the disc image into object_base on first build, so the
+# disc image can be deleted afterwards.
+extract_objects: true
+
+symbols: config/GLOE69/symbols.txt
+splits: config/GLOE69/splits.txt
+
+# CodeWarrior version for .comment in split objects.
+mw_comment_version: 10
+
+detect_objects: true
+detect_strings: true
+write_asm: true
+asflags: [-mgekko, -I, build/GLOE69/include]
+
+# gap_ symbols prevent the linker from adjusting symbol addresses.
+fill_gaps: true
