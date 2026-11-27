@@ -279,12 +279,18 @@ static void aram_dma(void) {
     if (log_dma) rt_log("[aramlog] %s %X bytes: RAM %08X, ARAM %07X (field %u)", to_mm ? "to RAM" : "to ARAM", len,
                         mm | 0x80000000u, ar, vi_field_count());
     uint64_t t0 = rt_ticks();
-    for (uint32_t done = 0; done < len;) {  /* ARAM addresses wrap at its size */
-        uint32_t a = (ar + done) % ARAM_SIZE, n = len - done;
-        if (n > ARAM_SIZE - a) n = ARAM_SIZE - a;
-        if (to_mm) memcpy(mem_phys(mm + done), g_aram_base + a, n);
-        else memcpy(g_aram_base + a, mem_phys(mm + done), n);
-        done += n;
+    /* A transfer that starts beyond internal ARAM addresses the HSP instead. With no expansion
+     * device installed, its writes are discarded and its reads leave main RAM unchanged. Folding
+     * these transfers back into ARAM makes the SDK's size probe detect nonexistent expansion memory.
+     * A transfer that does start in ARAM still wraps if its length crosses the end. */
+    if (ar < ARAM_SIZE) {
+        for (uint32_t done = 0; done < len;) {
+            uint32_t a = (ar + done) % ARAM_SIZE, n = len - done;
+            if (n > ARAM_SIZE - a) n = ARAM_SIZE - a;
+            if (to_mm) memcpy(mem_phys(mm + done), g_aram_base + a, n);
+            else memcpy(g_aram_base + a, mem_phys(mm + done), n);
+            done += n;
+        }
     }
     g_aram_bytes += len;
     g_aram_ticks += rt_ticks() - t0;
@@ -298,6 +304,78 @@ static void aram_dma(void) {
             rt_log("[dsp] ARAM DMA (%s %X bytes) completed with its interrupt masked: raised when unmasked",
                    to_mm ? "to RAM" : "to ARAM", len);
     }
+}
+
+/* SR_ARAMTEST=1: the ARAM/HSP boundary, including the wrap that must remain for an in-range start. */
+int dsp_aram_selftest(void) {
+    const uint32_t mm = GUEST_RAM_SIZE - 0x1000;
+    uint16_t saved_regs[0x40];
+    uint8_t saved_mm[64], saved_lo[32], saved_hi[32];
+    uint16_t saved_csr = g_csr;
+    uint64_t saved_bytes = g_aram_bytes, saved_ticks = g_aram_ticks;
+    memcpy(saved_regs, g_regs, sizeof saved_regs);
+    memcpy(saved_mm, mem_phys(mm), sizeof saved_mm);
+    memcpy(saved_lo, g_aram_base, sizeof saved_lo);
+    memcpy(saved_hi, g_aram_base + ARAM_SIZE - 32, sizeof saved_hi);
+    g_csr = CSR_HALT;
+
+    int bad = 0;
+    uint8_t* ram = mem_phys(mm);
+    for (unsigned i = 0; i < 32; i++) {
+        ram[i] = (uint8_t)(i + 1);
+        g_aram_base[i] = 0x22;
+        g_aram_base[ARAM_SIZE - 32 + i] = 0x11;
+    }
+    g_regs[0x20 >> 1] = mm >> 16; g_regs[0x22 >> 1] = (uint16_t)mm;
+    g_regs[0x24 >> 1] = ARAM_SIZE >> 16; g_regs[0x26 >> 1] = 0;
+    g_regs[0x28 >> 1] = 0; g_regs[0x2A >> 1] = 32;
+    aram_dma();
+    for (unsigned i = 0; i < 32; i++) {
+        if (g_aram_base[i] != 0x22 || g_aram_base[ARAM_SIZE - 32 + i] != 0x11) {
+            rt_log("[aramtest] FAIL: an HSP write aliased internal ARAM at byte %u", i);
+            bad = 1;
+            break;
+        }
+    }
+
+    memset(ram, 0x5A, 32);
+    g_regs[0x28 >> 1] = 0x8000; g_regs[0x2A >> 1] = 32;
+    aram_dma();
+    for (unsigned i = 0; i < 32; i++) {
+        if (ram[i] != 0x5A) {
+            rt_log("[aramtest] FAIL: an HSP read changed main RAM at byte %u", i);
+            bad = 1;
+            break;
+        }
+    }
+
+    for (unsigned i = 0; i < 64; i++) {
+        ram[i] = (uint8_t)(i + 1);
+        if (i < 32) {
+            g_aram_base[i] = 0;
+            g_aram_base[ARAM_SIZE - 32 + i] = 0;
+        }
+    }
+    g_regs[0x24 >> 1] = (ARAM_SIZE - 32) >> 16; g_regs[0x26 >> 1] = 0xFFE0;
+    g_regs[0x28 >> 1] = 0; g_regs[0x2A >> 1] = 64;
+    aram_dma();
+    for (unsigned i = 0; i < 64; i++) {
+        uint8_t got = i < 32 ? g_aram_base[ARAM_SIZE - 32 + i] : g_aram_base[i - 32];
+        if (got != i + 1) {
+            rt_log("[aramtest] FAIL: an in-range transfer did not wrap at byte %u", i);
+            bad = 1;
+            break;
+        }
+    }
+
+    memcpy(g_regs, saved_regs, sizeof saved_regs);
+    memcpy(mem_phys(mm), saved_mm, sizeof saved_mm);
+    memcpy(g_aram_base, saved_lo, sizeof saved_lo);
+    memcpy(g_aram_base + ARAM_SIZE - 32, saved_hi, sizeof saved_hi);
+    g_csr = saved_csr;
+    g_aram_bytes = saved_bytes; g_aram_ticks = saved_ticks;
+    if (!bad) rt_log("[aramtest] PASS: HSP reads/writes are inert; in-range ARAM DMA wraps");
+    return bad;
 }
 
 /* whether the DSP interface still asserts interrupt `id` (os_irq.c, just before the handler runs):

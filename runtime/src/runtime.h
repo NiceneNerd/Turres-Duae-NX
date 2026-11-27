@@ -135,6 +135,7 @@ uint64_t sched_idle_total(void);  /* ticks the guest spent idle, since start */
 
 /* dsp.c: DSP mailboxes + boot ROM, ARAM and its DMA, AI DMA clock; ai_*: Audio Interface */
 void dsp_init(void);
+int dsp_aram_selftest(void);
 void di_init(void);
 /* sampling profiler (desktop only, SR_PROFILE=1: platform/host/profile_win.c) */
 void profile_register_thread(void);  /* a thread that runs guest code */

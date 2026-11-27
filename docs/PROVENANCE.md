@@ -48,7 +48,8 @@ header; this table records what **this** project changed.
 | `runtime/src/hle_misc.c` | **ours**: the native `memcpy`/`memset` replacements point at *this* game's symbols (`memcpy` 0x8000551C, `memset` 0x80005434). The ROTK Sofdec/movie-policy replacements were removed (Two Towers has neither Sofdec nor a located skip policy yet). |
 | `runtime/src/tt_stubs.c` | **ours**: renamed from the ROTK port's `rotk_stubs.c`; the same neutral stubs for the sonic-riders-only modules. |
 | `runtime/src/gx_render.c` | **ours**: the Sofdec HLE profile and the 1 ms decoder sampler are gone (no Sofdec here); the ROTK-specific movie-draw detector is disabled pending a survey of Two Towers' Bink draw pattern; `ROTK_PORT` → `TT_PORT` in the game-specific branches, each marked "not surveyed yet". |
-| `runtime/src/main.c` | **ours**: the Sofdec self-test/profile/sampler hooks are gone; the `[beat]` line no longer reads ROTK's display-library struct and callback words (Two Towers' own are not surveyed yet). |
+| `runtime/src/main.c` | **ours**: the Sofdec self-test/profile/sampler hooks are gone; the `[beat]` line no longer reads ROTK's display-library struct and callback words (Two Towers' own are not surveyed yet); `SR_ARAMTEST=1` runs the ARAM/HSP regression test before the game starts. |
+| `runtime/src/dsp.c` | **ours**: ARAM DMA follows the internal-ARAM/HSP boundary (out-of-range transfers do not alias ARAM), with the `SR_ARAMTEST` self-test; see `docs/PORTING_REFERENCE.md` §6.5. |
 | `runtime/src/perftest.c` | **ours**: no default measurement windows (Two Towers' flow is not surveyed yet); the rest of the harness is the ROTK port's, unchanged. |
 | `runtime/src/settings.c`, `runtime/src/settings.h` | **ours**: the Sonic Riders "Chaos Emerald gear" option is gone; the rest of the options are the ROTK port's. |
 | `runtime/src/di.c` | **ours**: the `[dvd]` statics line is skipped (the `dvd.c` statics' addresses are not known for this game yet). |

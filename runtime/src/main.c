@@ -334,6 +334,7 @@ int main(int argc, char** argv) {
     gx_init();
     render_start();
     dsp_init();
+    if (env_switch("SR_ARAMTEST")) exit(dsp_aram_selftest());
     di_init();
     {
         const char* card = getenv("SR_CARD");

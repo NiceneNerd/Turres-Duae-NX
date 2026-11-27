@@ -39,7 +39,7 @@ audio).
 |---|---|
 | The game boots and runs | **yes** — the front-end at 60 fps, then the opening Bink movie at 30 fps |
 | Pixel-exact against Dolphin | **not yet** — the DFF comparison is the next step |
-| Switch build (`tt.nro`) | **it builds and runs in yuzu** — not yet on the console |
+| Switch build (`tt.nro`) | **runs on hardware** — through the opening movie, main menu and level select; ARAM sound-loading abort fixed |
 | Per-account saves | the code is ready; the console matrix is not run |
 
 The full record — every measured fact, the memory map, the tool bug that had to be fixed, the

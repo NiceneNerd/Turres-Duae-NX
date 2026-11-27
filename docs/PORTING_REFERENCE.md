@@ -25,7 +25,7 @@ out of a reference project — paths are given so any agent can re-check.
 | Translator census green (no unhandled executed instruction) | **done** |
 | Host build (SDL2 + OpenGL) | **done** — `build/host/tt` |
 | **Game boots and runs in the runtime** | **done** — 60 fps front-end, then the opening Bink movie at 30 fps |
-| Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu**, and deployed to the console (`sdmc:/switch/tt/`, hash-verified); the hardware run is open |
+| Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu and on hardware**, deployed to `sdmc:/switch/tt/` and hash-verified; the ARAM/HSP sound-loading abort is fixed and the game reached level select (§6.5, §9.8) |
 | "Skip every movie" (the game's own button, every movie) | **done** — §5.7 |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
 | Widescreen camera patch | **not started** (the game's camera code has not been located) |
@@ -479,13 +479,70 @@ marked `TT_PORT` and documented as *not surveyed for this game*:
 
 All three must be re-derived from this game's own pixel diffs before the wide modes are trusted.
 
+### 6.5 ARAM's 16 MiB boundary and the HSP — the sound-resource corruption, fixed
+
+This was the deterministic failure that stopped both builds once a saved card was mounted: the host
+dispatched through a null vtable, and the console aborted at `f_80105FC8+0x630`. Its root cause was
+in the ARAM DMA hardware model, not in the card, the sound bank, or the game.
+
+The evidence chain, in this game's own code:
+
+1. **The SDK's ARAM-size probe is `fn_80137358`.** It writes and reads patterns at the addresses it
+   is testing and stores the result in `lbl_804B400C`. Before the fix, the runtime's log showed
+   **15** probe transfers at `0x1000000`, `0x1200000`, `0x1400000`, …; the probe selected
+   **`0x01400000` (20 MiB)**. With the fix there are **3** transfers, and `lbl_804B400C` is
+   **`0x01000000` (16 MiB)**, the size of the GameCube's internal ARAM.
+2. **The sound loader reserves RAM from that reported size.** `fn_801121CC` (`0x80112270`–`0x80112288`)
+   computes
+   `size − fn_801372D0(0x4000) − 0x270000 − 0xB00`, then reserves `0x140000` and `0x130B00`
+   (calls at `0x80112288`–`0x801122A4`). The fixed reservation where `INTRFACE.msb` lands therefore
+   starts at **`size − 0x130B00`**.
+3. **At 20 MiB that start is `0x12CF500`, beyond the real 16 MiB.** The game loaded
+   `INTRFACE.msb` there in 64 KiB chunks. The runtime folded every out-of-range ARAM address back
+   at 16 MiB, so the first chunk at `0x12CF500` became `0x02CF500` and overwrote the live
+   `mainmenu.BFF` allocation at `0x00004500`. Hardware watchpoints caught the watched count word
+   at `0x002D488C` changing from `0x00000001` to `0xF252130E` inside that DMA. The disc's bytes at
+   `mainmenu.BFF+0x2D0380` were correct all along: `70 72 67 63 00 00 00 02 00 00 11 A0 00 00 00 01`.
+4. **At the real 16 MiB the same allocation is `0x0ECF500`.** All 18 `INTRFACE.msb` chunks stay
+   inside ARAM; the last one ends at `0x0FEE1E0`. At that point the `prgc` header above is still
+   intact, and `lbl_804B400C` reads `0x01000000`.
+
+**The fix (`runtime/src/dsp.c`):** an ARAM DMA touches ARAM only when its starting address is below
+`ARAM_SIZE`. On a GameCube with no ARAM expansion, a transfer starting beyond internal ARAM addresses
+the HSP instead: writes are discarded and reads leave their main-RAM destination unchanged.
+Transfers that start in ARAM still wrap if they cross the end, which is the behavior the probe and
+the sound loader rely on.
+
+**Regression test:** `SR_ARAMTEST=1` runs `dsp_aram_selftest()` before the game starts. It checks an
+out-of-range write does not alias ARAM, an out-of-range read leaves main RAM unchanged, and an
+in-range transfer still wraps at the boundary.
+
+| Runtime | Result |
+|---|---|
+| the old wrapping behavior (negative control) | **FAIL**: “an HSP write aliased internal ARAM at byte 0” and “an HSP read changed main RAM at byte 0”; exit 1 |
+| the fix | **PASS**: “HSP reads/writes are inert; in-range ARAM DMA wraps”; exit 0 |
+
+```
+SR_ARAMTEST=1 ./build/host/tt baserom/game.iso    # exit 0 on the fixed runtime
+```
+
+The negative-control and fixed-test logs are `/tmp/opencode/tt_aram_fix/selftest_before.log`
+(SHA-256 `6c454fc1cb0b2a5bce69d73fd1042397b6fbdd0c634796ff7128872e7479a6d2`) and
+`/tmp/opencode/tt_aram_fix/selftest_after.log` (SHA-256
+`92caca453b9dfd03ed64060996b9b0c29769bae2fe75001496089fe0eb09ecf1`).
+
+**Hardware result (2026-11-26):** the hash-verified NRO ran on the console through the opening movie,
+the main menu and into level select, and wrote a save. Its log has no data abort and no null-vtable
+dispatch; the former `f_80105FC8+0x630` failure is gone. This closes the sound-resource corruption
+and the card-dependent host crash.
+
 ---
 
 ## 7. The work still to do
 
 Phases in order; each one ends with a measurement.
 
-### T1 — Switch bring-up *(the NRO builds and runs in yuzu; the hardware run is open)*
+### T1 — Switch bring-up *(done 2026-11-26: the NRO runs on hardware through level select)*
 
 - `python3 configure.py --target switch --devkitpro <dkp>` → `build/switch/tt.nro`.
   **This already works** (measured 2026-11-26: 59 build steps, no errors, `tt.nro` produced), using
@@ -498,8 +555,10 @@ Phases in order; each one ends with a measurement.
 - **Deployed to the console** (2026-11-26): `/switch/tt/` was created, the NRO and the disc image
   were uploaded with `/tmp/opencode/ftp.sh`, and the NRO was **downloaded back and hashed** — it is
   byte-identical to the build (§9.6).
-- **Still to do:** run it on the console and measure there. Expect the Switch's limits to differ
-  from the host's; measure before optimising.
+- **Hardware run (2026-11-26):** the front-end held 59.9 fps with the GPU at 1.10–1.28 ms/frame,
+  all 1021 encountered shader states were specialized, the opening movie was passed with the game's
+  own skip button, and the game reached the main menu and level select. It saved a card file. The
+  earlier hardware-only sound-loading abort is fixed; the log is in §9.8.
 - The Switch layer is inherited and ready: the SD-card paths, the log (`tt.log`), the per-account
   saves and the forwarder-proof account resolution all point at `sdmc:/switch/tt/`.
 
@@ -676,6 +735,10 @@ back and hashing it** (ROTK's rule 8: never trust the copy on the console):
 That NRO is the one with the skip-policy hook in it (the hash changed from §9.4's because the
 code changed; see the note about the build stamp above).
 
+**The ARAM/HSP fix supersedes it (2026-11-26).** The deployed NRO is 19,152,952 bytes, SHA-256
+`9ea1e75021dd89c74d16c96d2ccaa871a1c917498c9b8120239078eaca47cbc0`; it was uploaded, downloaded
+again and compared byte-for-byte with the build. The console run of that NRO is §9.8.
+
 **How to run it on the console:** put the NRO in `/switch/tt/`, the disc image next to it as
 `game.iso` (any `.iso`/`.gcm` in that folder is found), and (optionally) `env.txt` with
 `SR_ALLOW_ALL_MOVIE_SKIPS=1`. The port writes its log to `/switch/tt/tt.log` (the previous run is
@@ -719,14 +782,33 @@ Two things to note, both inherited and both expected:
   game's 4:3 content occupies the left part of it (`g_k = 1.0` in 4:3 mode). That is the ROTK
   port's design, not a Two Towers change.
 
-**The shader-key table is empty for this game** (`0 known`): the Switch build records the keys
-its table lacks to `sdmc:/switch/tt/shader_keys.txt`. The first run already produced 910 bytes of
-keys; collecting the full set from the console and shipping them as
-`config/GLOE69/shader_keys.txt` is how the specialized shaders get built (T1/T2).
+**The shader-key table was empty at the time of this yuzu run** (`0 known`). It is no longer:
+the console-recorded keys are now shipped in `config/GLOE69/shader_keys.txt`, and the hardware run
+reports 29 specialized fragment shaders (§9.8). Unknown keys still retain the ubershader fallback.
 
-**Not yet measured on hardware.** Yuzu is not the console: its CPU and GPU are not the Switch's,
-and the frame budget there is entirely different. The console numbers are the ones that matter,
-and they are still open.
+Yuzu is not the console: its CPU and GPU are not the Switch's. The hardware numbers that matter are
+in §9.8.
+
+### 9.8 The console ARAM-fix run (2026-11-26)
+
+The run used the hash-verified NRO of §9.6, the player's disc image, the player's per-account card
+under `saves/`, and `SR_ALLOW_ALL_MOVIE_SKIPS=1`. The port's log
+(`/tmp/opencode/tt_aram_fix/console_tt.log`, 237 lines, SHA-256
+`a4fdb0cd80cb175ddcabafc02a3a83cc921f4dafea537dd7370adf39bd49c4fc`)
+records:
+
+```
+[deko3d] 29 specialized fragment shaders
+[perf] 59.9 fps, 59.9 retraces/s, 373 draws/frame, 11 MB disc, 920 AX frames, 13 textures
+[deko3d] GPU 1.10 ms/frame (longest 1.35) at 1.0x internal resolution
+[movie] the game would not skip this movie; the skip button is accepted anyway (allow_all_movie_skips)
+[card] saved the card file (1 sector erases, 64 page writes since the last save)
+[perf] 59.9 fps, 59.9 retraces/s, 273 draws/frame, 12 MB disc, 3239 AX frames, 36 textures
+```
+
+There is **no data abort, no null-vtable dispatch, no fatal error and no ARAM interrupt hang**. The
+game passed the opening movie, reached the main menu and entered level select, and the save was
+written. This is the hardware confirmation of the host diagnosis and fix in §6.5.
 
 ---
 
