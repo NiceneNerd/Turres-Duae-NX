@@ -28,7 +28,8 @@ out of a reference project — paths are given so any agent can re-check.
 | Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu and on hardware**, deployed to `sdmc:/switch/tt/` and hash-verified; the ARAM/HSP sound-loading abort is fixed and the game reached level select (§6.5, §9.8) |
 | "Skip every movie" (the game's own button, every movie) | **done** — §5.7 |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
-| Widescreen patch (camera + 2D) | **done** — the game's own projection builder (`fn_8000DC40`) patched and the three `TT_PORT` 2D branches re-derived from TT's own draw logs; 4:3 byte-identical, wide verified at matrix and pixel level (§6.4, §6.6, §9.9); in-game HUD look still unmeasured (host reaches menus only) |
+| Widescreen patch (camera + 2D) | **done** — the game's own projection builder (`fn_8000DC40`) patched and the three `TT_PORT` 2D branches re-derived from TT's own draw logs; 4:3 byte-identical, wide verified at matrix and pixel level (§6.4, §6.6, §9.9); full-width 2D quads (cutscene letterbox) now stretch after the console test; in-game HUD anchoring and wide-mode audio still unmeasured (need a console log run) |
+| Settings menu on the console (hold Minus) | **done** — `runtime/src/overlay_tt.c`, a self-contained C overlay over the backends' existing `overlay_image` compositing (§6.7, §9.10); the `SR_*` env.txt lines still override the saved `settings.ini` at start-up |
 | Per-account saves on the console | **not started** (the code is inherited and ready) |
 | C++ exception support | **not started** (3 registered handlers; unreachable in practice, probably) |
 | `EXI2_*` device API | **not started** (8 SDK functions present; not known to be called) |
@@ -476,10 +477,17 @@ and unsurveyed. All three are now re-derived from this game's own draw logs (`SR
    one block) → MIDDLE, full-screen art → COVER, and with `hud_edges` on a block hugging a 4:3 edge
    would move to that edge. The in-game HUD itself has not been reached on the host (console only,
    up to level select), so the edge rule is verified on menus only.
-2. **the "a textured draw is never stretched" rule** — kept and confirmed: in the wide
-   front-end/movie/menu runs **zero** draws were anchored STRETCH; every full-width draw has a
-   texture map bound (even the solid fades use a 1x1 texture), so full-width textured quads keep
-   4:3 (or COVER when full-screen art) and only genuinely untextured full-width bars stretch.
+2. **the full-width rule** — *revised 2026-11-28 after the first console test*: **any** full-width
+   draw stretches (STRETCH), textured or not. The first derivation kept full-width *textured* quads
+   in the middle because the wide front-end/movie/menu logs showed zero untextured full-width draws
+   — but the console test then showed the in-game cutscenes' letterbox bars are exactly such
+   full-width *textured* quads (not full height), and kept in the middle they letterbox only the
+   centre 4:3 while the widened sides stay unletterboxed. On the host the revision changes nothing
+   that was verified: the settled wide front-end frames 120/180/236 are byte-identical before and
+   after (the front-end logs contain **zero** full-width non-full-height draws; its full-screen
+   textured quads — 1×1 fades, 256×64 overlays — are full-height too and only appear during
+   transitions, where STRETCH is the correct anchor anyway), and 4:3 stays byte-identical
+   (§9.9 addendum).
 3. **the movie-draw detector** — now TT's own, measured: a Bink movie frame is exactly **one
    full-screen quad compositing three I8 planes (640×448 luma + two chroma) in three TEV stages,
    BP order `0x3CA`, texture 0 = 640×448 I8** (`SR_DRAWDUMP` at the movie fields), not an EFB copy.
@@ -595,6 +603,23 @@ Fitting them is the job of the `TT_PORT` 2D classification in `gx_render.c` (§6
 patch. Note the aspect is only read when a camera rebuilds its projection (boot, a fov change, a
 level load): a mid-session screen-mode switch takes effect on the next rebuild, unlike ROTK's
 per-frame hook.
+
+### 6.7 The settings menu (overlay.h) — a self-contained C overlay (2026-11-28)
+
+The ROTK/Sonic Riders port draws its settings menu with Dear ImGui (`menu.cpp`/`menu_raster.cpp`,
+not vendored here — ROTK stubs the whole `overlay.h` too). This port implements the contract
+directly in `runtime/src/overlay_tt.c`: a 1280×720 premultiplied-RGBA image software-drawn with
+the public-domain font8x8 (`overlay_font.h`) and composited by the backends' existing overlay
+paths (host `render_gl.c draw_overlay`, Switch `render_deko.c draw_overlay` with its dirty-box
+upload — the overlay clears the image on every change and reports the content rect, so the union
+upload stays correct). Hold Minus (Switch) / F1 or Back (desktop) for 0.5 s opens it; while open
+`overlay_input` returns 1 and every port sees a neutral controller. D-pad moves, left/right
+changes a value, A chooses, B or a held Minus closes; every change calls `settings_apply()`
+(applies, logs, writes `settings.ini` at once), so the menu is the real settings mechanism on the
+console — note the `SR_*` lines in `env.txt` still override the saved file at start-up.
+Items: screen, FPS counter, fov, the wide-mode toggles (HUD edges, movie fill, background zoom),
+movie skipping, and per-platform resolution / handheld GPU / screenshot / controllers (Switch) or
+fullscreen / quit (desktop). The FPS counter and banner draw in the corner/top when set.
 
 ---
 
@@ -924,6 +949,37 @@ the movie to 4:3 inside it); the menu full-screen art (640×448 CMPR + 512×256 
 ("background -> zoomed"); the bottom text line's 24 glyph draws group into one centred block →
 MIDDLE; zero STRETCH draws anywhere. 4:3 re-verified byte-identical after the detector change
 (`n43/shot_{60,120,180,236}.png` vs the pre-patch `pre/` — all BYTE-IDENTICAL).
+
+**Addendum (2026-11-28, console test report):** the first Switch build kept full-width *textured*
+2D quads in the centre 4:3, which letterboxed the in-game cutscenes only in the middle of the wide
+frame. Fixed by stretching every full-width draw (`full_w -> GX_ANCHOR_STRETCH`, textured or not).
+Host A/B with the old and new binaries (`tt_old`/`tt_new`, wide runs `run_oldw.log`/`run_barw.log`,
+shots `oldw/`/`barw/`): front-end frames 120/180/236 **byte-identical** old vs new; 4:3 run
+(`run_bar43.log` + control `run_bar43b.log`) byte-identical to `n43/` at 60/120/180/236;
+`SR_ARAMTEST=1` PASS. The wide log now shows 88 STRETCH draws, all full-screen quads (1×1 fades,
+256×64 overlays, caller `80145534` and friends) that previously sat in the centre 4:3 during
+transitions — the front-end logs contain zero full-width non-full-height draws, so the menu look
+is unchanged. Switch NRO rebuilt and deployed, SHA-256
+`f47ca666c98d0bb7326910888fd39e1207f3d867f09f59c091c2a3829a0b512e` (download hash-verified).
+**Still open from the same console report:** the in-game HUD flapping between 4:3 and 16:9
+(§6.4 item 1's edge rule has never been measured in-game — needs a console `SR_WIDELOG=1` run),
+and janky audio in wide mode (the `[perf] devices:` line's `output dropped … max queued …/6`
+will say whether the Switch audio ring is dropping under the wider frame's cost).
+
+### 9.10 The settings menu (host, 2026-11-28)
+
+`runtime/src/overlay_tt.c` built into both targets (`configure.py` RUNTIME list; the overlay stubs
+left `tt_stubs.c`). Host run with a scripted menu session (`SR_INPUT` `M.*` steps, `SR_SCREENSHOT`
+frames, `run_menu.log`, shots `menu/`): hold `M.MENU` 0.5 s → `[overlay] settings menu open`;
+`M.DOWN` + `M.ACCEPT` toggled the FPS counter → `[settings] changed: … fps counter on` and
+`saves/settings.ini` written (`show_fps=1`); `M.BACK` closed. Pixel checks (never by eye): the
+panel's solid border row is 100 % menu-blue in the open frame and 0 % in the closed frame; the
+FPS counter's green text pixels are present once enabled. (Note: `SR_INPUT` steps are VI *fields*,
+which sit ~90 presented frames ahead of their number.) Regression: with the overlay linked but
+never opened, 4:3 frames 120/180/236 are **byte-identical** to the pre-patch `pre/` shots
+(`run_ov43.log`, `ov43/`); `SR_ARAMTEST=1` PASS. Switch NRO rebuilt and deployed to
+`sdmc:/switch/tt/tt.nro`, download SHA-256
+`b99217044c9d2309b468d500aea381042a2bab8b96e5c0bef3fc7e44709a4b3d`.
 
 ---
 

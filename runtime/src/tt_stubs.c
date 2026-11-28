@@ -30,18 +30,7 @@ uint64_t mods_base(void) { return ~0ull; }  /* past any disc offset: nothing com
 size_t mods_read(uint64_t off, void* dst, size_t n) { (void)off; (void)dst; (void)n; return 0; }
 void mods_build_fst(uint8_t** fst, uint32_t* size) { (void)fst; (void)size; }
 
-/* ---- overlay.h (the Dear ImGui settings menu, not part of this build) ---- */
-int overlay_input(unsigned held) { (void)held; return 0; }
-const uint8_t* overlay_image(unsigned* version, int box[4]) { (void)version; (void)box; return 0; }
-void overlay_set_fps(float fps) { (void)fps; }
-void overlay_set_banner(const char* text) { (void)text; }
-int overlay_take_screenshot_request(void) { return 0; }
-int overlay_take_controllers_request(void) { return 0; }
-int overlay_take_quit_request(void) { return 0; }
-int overlay_menu_open(void) { return 0; }
-void overlay_mouse_pos(float x, float y) { (void)x; (void)y; }
-void overlay_mouse_button(int button, int down) { (void)button; (void)down; }
-void overlay_mouse_wheel(float dx, float dy) { (void)dx; (void)dy; }
+/* ---- overlay.h: implemented for real in overlay_tt.c (the settings menu) ---- */
 
 /* ---- update_check.c ---- */
 void update_check_start(void) {}

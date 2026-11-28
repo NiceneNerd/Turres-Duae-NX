@@ -765,13 +765,15 @@ static void wide_anchor(GxFrame* f, uint32_t v0, uint32_t count) {
         if (anchor_log()) rt_log("[anchor] draw %u: background -> zoomed", g_nanch);
     }
 #if defined(TT_PORT)
-    /* TT (measured 2026-11-28, §9.9): a *textured* draw is never stretched — kept from ROTK and
-     * confirmed on this game's own frames: every full-width draw in the front-end, the menus and
-     * the movie phase has a texture map bound (even the solid fades use a 1x1 texture), so in
-     * practice full-width textured quads keep 4:3 (or COVER when they are full-screen art above)
-     * and only genuinely untextured full-width bars would stretch. Zero STRETCH draws were logged
-     * in the wide front-end/movie/menu runs. */
-    else if (full_w && !(g_gx.xf_reg[0x3F] & 15)) code = GX_ANCHOR_STRETCH;
+    /* TT (measured 2026-11-28 §9.9, revised 2026-11-28 after the console test): any full-width draw
+     * stretches, textured or not. The front-end logs showed every full-width draw carrying a texture
+     * map (even the solid fades use a 1x1 texture), so the earlier "only untextured bars stretch"
+     * rule anchored zero draws — but the in-game cutscenes' letterbox bars are exactly such full-
+     * width *textured* quads (not full height), and kept in the middle they letterbox only the
+     * centre 4:3 while the widened sides stay unletterboxed (console report). A draw that spans the
+     * whole 4:3 width belongs to the whole wide frame; only full-screen art is zoomed (COVER) and
+     * movies keep their own rule above. */
+    else if (full_w) code = GX_ANCHOR_STRETCH;
 #else
     else if (full_w) code = GX_ANCHOR_STRETCH;
     else if (fl & GX_WIDE_HUD_EDGES) {

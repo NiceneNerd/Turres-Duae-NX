@@ -32,10 +32,11 @@ GEN = "build/gen"
 # Everything that is game-agnostic. The Sonic Riders only files (netplay.c, mods*.c, game_mods.c,
 # update_check.c, frame_pacing.c, menu*.cpp) are left out;
 # runtime/src/tt_stubs.c provides the few symbols the kept files still ask of them.
+# overlay_tt.c is this port's settings menu (overlay.h; the ImGui menu.cpp is not vendored).
 # perftest.c measures the game as it runs (windows are given by SR_PERFTEST_WIN).
 RUNTIME = """
     account_files audio_out ax cpu di disc dsp exi gx_dff gx_fifo gx_render gx_shader_key gx_texture
-    hle_misc input_script loader log memory mmio os_irq perftest tt_stubs sched settings si vi gekko_fp
+    hle_misc input_script loader log memory mmio os_irq overlay_tt perftest tt_stubs sched settings si vi gekko_fp
 """.split()
 PLATFORM = {
     "host": "input_sdl platform_host render_gl audio_sdl profile_win".split(),
