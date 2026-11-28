@@ -89,12 +89,12 @@ static GxFrame* frame(void) {
          * 8 menu frames in a row */
         static unsigned menu_frames;
 #if defined(TT_PORT)
-        /* TT: this branch is inherited from the ROTK port, which needed it because the Sonic Riders
-         * gameplay state words below (top mode, menu flag, race phase) have no mapping in a non-Sonic
-         * game, and whose front-end pages were 3D-heavy enough that their draw counts could not tell
-         * them from a level. For Two Towers nothing is known yet: the edge anchoring is decided per
-         * 2D block instead (hud_blocks) and the game-state words are not read at all. Re-derive this
-         * from Two Towers' own pixel diffs before trusting it. */
+        /* TT (measured 2026-11-28, docs/PORTING_REFERENCE.md §6.4/§9.9): the Sonic Riders gameplay
+         * state words below have no mapping in this game, so no game state is read at all. The 2D
+         * anchoring is decided per draw and then per block (hud_blocks) — measured on the front-end:
+         * full-screen art -> COVER, the centred text line -> MIDDLE, and with hud_edges on any block
+         * hugging a 4:3 edge moves to that edge of the wide picture. in_race only gated the PC bloom
+         * in ROTK; Two Towers' bloom is not surveyed, so it stays 0. */
         (void)menu_frames;
         g_frame->in_race = 0;
         g_gx.xf_reg[GX_XR_WIDE_FLAGS] = GX_WIDE_HUD_43 | (g_settings.hud_edges ? GX_WIDE_HUD_EDGES : 0u);
@@ -686,14 +686,20 @@ static const char* anchor_name(int code) {
  * the colour conversion before it. Backgrounds use other formats/sizes; speed blur and pause
  * backgrounds are EFB copies, which must stay stretched (the EFB itself is wide).
  *
- * TT: Two Towers' movies are Bink, decoded by the game's own code; its draw pattern (one RGBA8
- * texture like Sonic Riders, or a YUV composite like ROTK's Sofdec) is not surveyed yet, so the
- * ROTK detector is not applied here: until the pattern is known, a movie quad would be treated as
- * ordinary art. Re-derive this from Two Towers' own movie frames (docs/PORTING_REFERENCE.md §7). */
+ * TT: measured (docs/PORTING_REFERENCE.md §9.9, SR_DRAWDUMP at the movie fields): a Bink movie
+ * frame is exactly one full-screen quad compositing three I8 planes (640x448 luma + two chroma
+ * planes) in three TEV stages, BP order 0x3CA, texture 0 = 640x448 I8 at 0x16C7160 — not an EFB
+ * copy. The menu screens' full-screen pieces are a 640x448 CMPR background and a 512x256 RGBA32
+ * overlay (ordinary art: COVER via bg_zoom), which this signature does not match. */
 static int is_movie_draw(void) {
     if (!(g_gx.xf_reg[GX_XR_WIDE_FLAGS] & GX_WIDE_HUD_43)) return 0;
 #if defined(TT_PORT)
-    return 0;  /* TT: not surveyed yet — see above */
+    uint32_t order = g_gx.bp[0x28] & 0xFFF;
+    if (order != 0x3CA) return 0;                            /* the Bink composite's stage order */
+    if (((g_gx.bp[0x00] >> 10) & 15) != 3) return 0;         /* exactly three TEV stages */
+    uint32_t i0 = g_gx.bp[0x88];
+    if ((i0 & 0x3FF) != 639 || ((i0 >> 10) & 0x3FF) != 447 || ((i0 >> 20) & 15) != 1) return 0;  /* 640x448 I8 */
+    return !gx_texture_is_copy((g_gx.bp[0x94] & 0xFFFFFF) << 5);
 #else
     uint32_t order = g_gx.bp[0x28] & 0xFFF;
     if (!(order & 0x40) || (order & 7) != 0) return 0;     /* stage 0 samples texture map 0 */
@@ -759,12 +765,12 @@ static void wide_anchor(GxFrame* f, uint32_t v0, uint32_t count) {
         if (anchor_log()) rt_log("[anchor] draw %u: background -> zoomed", g_nanch);
     }
 #if defined(TT_PORT)
-    /* TT (inherited from the ROTK port): a *textured* draw is never stretched. In ROTK a wide line of
-     * text (a legal/copyright line, a menu header) distorted when stretched, and whether it reached
-     * the edges changed as the text animated, which made lines flip between 4:3 and stretched from
-     * frame to frame. A full-screen textured picture is COVER above (the backgrounds) or keeps 4:3
-     * (a text page); only the untextured pieces — the solid fades and bars — stretch, so they still
-     * reach the edges. For Two Towers this is unverified: re-derive it from pixel diffs. */
+    /* TT (measured 2026-11-28, §9.9): a *textured* draw is never stretched — kept from ROTK and
+     * confirmed on this game's own frames: every full-width draw in the front-end, the menus and
+     * the movie phase has a texture map bound (even the solid fades use a 1x1 texture), so in
+     * practice full-width textured quads keep 4:3 (or COVER when they are full-screen art above)
+     * and only genuinely untextured full-width bars would stretch. Zero STRETCH draws were logged
+     * in the wide front-end/movie/menu runs. */
     else if (full_w && !(g_gx.xf_reg[0x3F] & 15)) code = GX_ANCHOR_STRETCH;
 #else
     else if (full_w) code = GX_ANCHOR_STRETCH;
@@ -784,10 +790,13 @@ static void wide_anchor(GxFrame* f, uint32_t v0, uint32_t count) {
         g_nanch = ANCHOR_MAX / 2;
     }
 #if defined(TT_PORT)
-    /* TT (inherited from the ROTK port): no per-letter runs and no group stretching (the Sonic Riders
+    /* TT (measured 2026-11-28, §9.9): no per-letter runs and no group stretching (the Sonic Riders
      * heuristics below). They made a long line of word or letter draws flip between 4:3 and stretched
      * as pieces appeared; the ROTK port groups the in-game HUD's blocks by hud_blocks once the frame is
-     * complete instead. Two Towers' HUD is unknown — expect to re-derive this. */
+     * complete instead. On this game's front-end the measured behaviour is the centred bottom text
+     * line (24 glyph draws) grouping into one centred block -> MIDDLE, and the full-screen art going
+     * COVER above; the in-game HUD itself has not been reached on the host (only on console, up to
+     * level select), so hud_blocks' edge rule is verified on menus only. */
     Anchored* me = &g_anch[g_nanch++];
     if (anchor_log())
         rt_log("[anchor] draw %u: %u verts x %.3f..%.3f y %.3f..%.3f -> %d", g_nanch - 1, count, lo, hi, ylo, yhi, code);
@@ -858,7 +867,8 @@ static void wide_anchor(GxFrame* f, uint32_t v0, uint32_t count) {
  * where it belongs; every other block — the front-end's labels and headers, centred prompts,
  * subtitles, anything inside the screen — keeps 4:3 in the middle. A block that spans both edges is
  * a full-width line (the legal/copyright paragraphs) and also stays. Deciding per block this way
- * needs no game-mode state and cannot flap from frame to frame. */
+ * needs no game-mode state and cannot flap from frame to frame. For Two Towers (measured on the
+ * front-end menus, §9.9) the same grouping holds: the bottom text line is one centred block. */
 static int hud_touch(const Anchored* a, const Anchored* b) {
     if (a->full || b->full) return 0;
     float yover = (a->y1 < b->y1 ? a->y1 : b->y1) - (a->y0 > b->y0 ? a->y0 : b->y0);

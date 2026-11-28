@@ -3,9 +3,24 @@
 # lines for runtime globals the statements use (emitted into funcs.h).
 #
 # Patches are the native form of Dolphin's Gecko code hooks. The ROTK port uses one for the
-# widescreen cameras; this game's equivalent does not exist yet — find the Gecko code that sets the
-# camera aspect ratio in config/GLOE69/symbols.txt (the ROTK one was at 0x80015278) and add it here.
+# widescreen cameras (config/GKLE69/patches.txt); this game's own is below.
 #
-# Format:
-#   80015278 after { double k = g_aspect_scale; if (k != 1.0) { f6_0 = f6_1 = to_single(k); stf32(0x8107C0B0u, f6_0); } }
-#   decl extern double g_aspect_scale;
+# ---- Widescreen: the game's own projection aspect (docs/PORTING_REFERENCE.md §6.6) ----
+# fn_8000DC40 (symbols.txt: .text:0x1F10, size 0xE4) is the game's SetProjection: it takes
+# (camera, fovy, aspect, near, far) in (r3, f1-f4) and stores the perspective matrix into the
+# camera at +0x5a4 (xscale at +0x5a4, yscale at +0x5b8; fn_8000DCBC is the tail). Every camera
+# builds its projection here: fn_8000E7A0 is a thin wrapper (adds 0x114 to the camera pointer and
+# forwards), and five call sites pass the 4:3 constant 1.3333334 (lbl_804B4E1C, lbl_804B6154,
+# lbl_804B6588, lbl_804B4390) in f2, while 8006C574 (fn_8006C520) passes its camera's own 10:7
+# (the raw 640x448 EFB ratio, from the parameter block at +0x728) — the patch scales either the
+# same way. The aspect's only use is the horizontal scale
+# `fdivs f1, f30, f28` at 8000DCBC: xscale = cot(fovy/2) / aspect. Scaling f2 by g_aspect_scale
+# (the display aspect over 4:3, runtime/src/settings.c) widens the horizontal field of view and
+# the frustum culling with it, matching the viewport the runtime widens by the same factor
+# (gx_render.h GX_XR_WIDE_K); screen=4:3 leaves f2 untouched (byte-identical output).
+# fn_8000D9B0 — a second builder whose caller passes the aspect 10:7 (lbl_804B443C; called only
+# from fn_800136E0 at 80013D1C) — projects into texture space and is deliberately left alone.
+#
+# The two lines below are the live patch; the measured evidence is §9.9.
+decl extern volatile double g_aspect_scale;
+8000DC40 before { double k = g_aspect_scale; if (k != 1.0) { c->f[2].ps0 = to_single(c->f[2].ps0 * k); c->f[2].ps1 = c->f[2].ps0; } }

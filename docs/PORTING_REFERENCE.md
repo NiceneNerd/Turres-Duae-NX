@@ -28,7 +28,7 @@ out of a reference project — paths are given so any agent can re-check.
 | Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu and on hardware**, deployed to `sdmc:/switch/tt/` and hash-verified; the ARAM/HSP sound-loading abort is fixed and the game reached level select (§6.5, §9.8) |
 | "Skip every movie" (the game's own button, every movie) | **done** — §5.7 |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
-| Widescreen camera patch | **not started** (the game's camera code has not been located) |
+| Widescreen patch (camera + 2D) | **done** — the game's own projection builder (`fn_8000DC40`) patched and the three `TT_PORT` 2D branches re-derived from TT's own draw logs; 4:3 byte-identical, wide verified at matrix and pixel level (§6.4, §6.6, §9.9); in-game HUD look still unmeasured (host reaches menus only) |
 | Per-account saves on the console | **not started** (the code is inherited and ready) |
 | C++ exception support | **not started** (3 registered handlers; unreachable in practice, probably) |
 | `EXI2_*` device API | **not started** (8 SDK functions present; not known to be called) |
@@ -465,19 +465,30 @@ disassembly, not assumed.
   `SR_SHOT_SIZE`, `SR_SKIPSCAN`, `SR_SAME`, `SR_GX_SYNC`, `SR_DFFPLAY`, `SR_PERFTEST`,
   `SR_INPUT`, `SR_ACCOUNT_TEST`, `SR_CLOCKBENCH`).
 
-### 6.4 The one thing that is still ROTK's and must not be trusted blindly
+### 6.4 The 2D side of the wide modes — ROTK's three branches, re-derived for Two Towers (2026-11-28)
 
-`runtime/src/gx_render.c` contains three game-specific branches inherited from ROTK, all now
-marked `TT_PORT` and documented as *not surveyed for this game*:
+`runtime/src/gx_render.c` had three game-specific branches inherited from ROTK, marked `TT_PORT`
+and unsurveyed. All three are now re-derived from this game's own draw logs (`SR_WIDELOG` /
+`SR_ANCHORLOG` / `SR_DRAWDUMP`, §9.9) and pixel captures:
 
-1. **the wide-screen anchoring** — which 2D blocks move to the screen edges. ROTK derived it from
-   its own pixel diffs; Two Towers' HUD is unknown;
-2. **the "a textured draw is never stretched" rule** — derived from ROTK's text pages;
-3. **the movie-draw detector** — ROTK detected its own six-stage YUV composite; Two Towers' Bink
-   draw pattern is unknown, so the detector currently returns 0 (a movie quad would be treated as
-   ordinary art).
+1. **the wide-screen anchoring / `hud_blocks`** — kept as-is: it needs no game-mode state, and on
+   this game's front-end the measured behaviour is the centred bottom text line (24 glyph draws,
+   one block) → MIDDLE, full-screen art → COVER, and with `hud_edges` on a block hugging a 4:3 edge
+   would move to that edge. The in-game HUD itself has not been reached on the host (console only,
+   up to level select), so the edge rule is verified on menus only.
+2. **the "a textured draw is never stretched" rule** — kept and confirmed: in the wide
+   front-end/movie/menu runs **zero** draws were anchored STRETCH; every full-width draw has a
+   texture map bound (even the solid fades use a 1x1 texture), so full-width textured quads keep
+   4:3 (or COVER when full-screen art) and only genuinely untextured full-width bars stretch.
+3. **the movie-draw detector** — now TT's own, measured: a Bink movie frame is exactly **one
+   full-screen quad compositing three I8 planes (640×448 luma + two chroma) in three TEV stages,
+   BP order `0x3CA`, texture 0 = 640×448 I8** (`SR_DRAWDUMP` at the movie fields), not an EFB copy.
+   The menu screens' full-screen pieces (640×448 CMPR background, 512×256 RGBA32 overlay) do not
+   match it. With the detector, `movie_fill` is honored: measured `movie frame -> filled` at the
+   default and `movie frame -> 4:3` with `SR_MOVIEFILL=0`, and the pixel captures show the movie
+   filling the 16:9 frame vs pillarboxed 4:3 inside it.
 
-All three must be re-derived from this game's own pixel diffs before the wide modes are trusted.
+The camera side of the wide modes is this game's own (§6.6).
 
 ### 6.5 ARAM's 16 MiB boundary and the HSP — the sound-resource corruption, fixed
 
@@ -536,6 +547,55 @@ the main menu and into level select, and wrote a save. Its log has no data abort
 dispatch; the former `f_80105FC8+0x630` failure is gone. This closes the sound-resource corruption
 and the card-dependent host crash.
 
+### 6.6 The camera aspect — the game's own projection builder, found and patched (T5)
+
+ROTK's widescreen hook (`0x80015278`) sat in its per-frame camera consumer; its constants
+(`0.0018042205`, `554.256`) do not exist in this binary, so the equivalent was found structurally:
+every `1.3333334` (4:3) float in `.sdata2` is loaded exactly once, and all loads funnel into one
+call shape — `(fn_8000DC40)(camera, fovy, 1.3333334, near, far)`.
+
+**`fn_8000DC40` (symbols.txt `.text:0x1F10`, 0xE4 bytes) is the game's `SetProjection`.** It takes
+`(camera, fovy, aspect, near, far)` in `(r3, f1–f4)`, stores near/far at camera+0x00/+0x04, builds
+the perspective with `yscale = 1/tan(fovy·0.5)` (`fn_8015E468` is tan) and has exactly one use of
+the aspect,
+
+    8000DCBC  fdivs f1, f30, f28      ; xscale = yscale / aspect
+
+then stores the matrix into the camera at +0x5a4 (`xscale` at +0x5a4, `yscale` at +0x5b8). The
+renderer reads it back there (`80074C94`, `psq_l f2, 0x5a4(r3)`, the view·projection path).
+`fn_8000E7A0` is a thin wrapper (adds 0x114 to the camera pointer and forwards). Six call sites
+pass the 4:3 constant in f2 — `lbl_804B4E1C`, `lbl_804B6154`, `lbl_804B6588`, `lbl_804B4390` at
+`8004EE58`, `8004F008`, `800EE940`, `80109364`, `8000F2E4` — and one passes 10:7: `8006C574`
+(`fn_8006C520`) reads the camera's own parameter block (fovy at +0x724, **aspect at +0x728 =
+1.4285715 = 10:7, the raw 640×448 EFB ratio**, near/far at +0x72c/+0x730). The second builder
+`fn_8000D9B0` (same argument shape plus three vectors; one caller, `fn_800136E0` at `80013D1C`,
+constants π/4 and 1.4285715) never ran in any measurement — a texture-space camera path; it is
+left untouched.
+
+**The patch** (`config/GLOE69/patches.txt`) scales the aspect argument by `g_aspect_scale` (the
+display aspect over 4:3, `runtime/src/settings.c`) at the function entry:
+
+    8000DC40 before { double k = g_aspect_scale; if (k != 1.0) { c->f[2].ps0 = to_single(c->f[2].ps0 * k); c->f[2].ps1 = c->f[2].ps0; } }
+
+At `k == 1.0` (screen = 4:3) it does nothing, so 4:3 output is untouched. In a wide mode every
+camera's horizontal field of view — and the frustum culling with it — widens by the same factor as
+the runtime's viewport (`gx_render.h GX_XR_WIDE_K`), which is what the vertex shader assumes: it
+un-stretches 2D draws only (`gx.vert`), never perspective ones.
+
+**Measured (§9.9):** 4:3 builds `xscale/yscale = 0.75` exactly (`1.81066/2.4142134` at fovy π/4);
+wide builds `0.56210` (`1.3569349/2.4142134` = 1/1.77918, the EFB-rounded 16:9); the aspect
+argument logs 1.33333 → 1.77917 and 1.42857 → 1.90625. The dynamic-fov camera (`8004F008`, near 2,
+far 800) rebuilds with the widened aspect whenever the game changes its fov (verified during menu
+navigation; fovy animates 0.3976 → 0.3934 → 0.7854 through a zoom).
+
+**Deliberately left alone: the front-end menus.** Their backgrounds are full-screen 2D/Bink quads,
+not camera views — measured: the wide picture equals the 4:3 picture's middle rows at the same x
+(stretch residual ≈ the animation noise floor; the widen hypothesis's residual is 5–8× larger).
+Fitting them is the job of the `TT_PORT` 2D classification in `gx_render.c` (§6.4), not of this
+patch. Note the aspect is only read when a camera rebuilds its projection (boot, a fov change, a
+level load): a mid-session screen-mode switch takes effect on the next rebuild, unlike ROTK's
+per-frame hook.
+
 ---
 
 ## 7. The work still to do
@@ -592,11 +652,15 @@ Phases in order; each one ends with a measurement.
 - Measured A/B on the host: with the setting the press ends the opening movie, without it the
   movie plays on (§5.7).
 
-### T5 — Widescreen *(not started)*
+### T5 — Widescreen *(done 2026-11-28, host-verified; console NRO deployed)*
 
-- Find this game's camera-aspect code (ROTK's was at `0x80015278`) and add it to
-  `config/GLOE69/patches.txt`.
-- 4:3 must stay byte-identical to the 4:3 reference captures; the wide modes are opt-out.
+- The game's camera-aspect code is found and patched — §6.6 and `config/GLOE69/patches.txt`.
+  4:3 stays byte-identical (measured, §9.9); the wide modes are opt-out through the settings.
+- The three `TT_PORT` 2D branches in `gx_render.c` are re-derived from this game's own draw logs
+  and pixel captures — §6.4 and §9.9: Bink movie detector (movie_fill honored), menu backgrounds
+  COVER, text lines MIDDLE, textured draws never stretched.
+- Still open: the in-game HUD's edge anchoring under `hud_edges` (host never reached a level;
+  console reached level select) — the mechanism is verified on menus, the gameplay look is not.
 
 ### T6 — Per-account saves on the console *(not started; code is ready)*
 
@@ -810,6 +874,57 @@ There is **no data abort, no null-vtable dispatch, no fatal error and no ARAM in
 game passed the opening movie, reached the main menu and entered level select, and the save was
 written. This is the hardware confirmation of the host diagnosis and fix in §6.5.
 
+### 9.9 The widescreen camera patch A/B (host, 2026-11-27)
+
+Two binaries from one tree: `tt_pre` (patch file held out) and `tt_patched` (the §6.6 patch); the
+rebuild with the patch restored is byte-identical to `tt_patched` (`cmp` clean — the generated code
+is deterministic). Identical runs from the repository root, a fresh copy of the card each time,
+`SR_SHOT_SIZE=1280x960` fixing the presented size:
+
+```
+SR_CARD=<copy> DISPLAY=:1 SR_SHOT_SIZE=1280x960 SR_SCREENSHOT=60,120,180,236,400,500,700,900 \
+    timeout 55 ./tt_pre|tt_patched baserom/game.iso
+```
+
+| Comparison | Frames 60–236 (front-end, the 3D-camera path) | Frames 400–900 (the movie) |
+|---|---|---|
+| pre vs patched, both 4:3 | **byte-identical** (8/8 frames) | differs 10–86 % |
+| pre vs pre (control, same binary twice) | **byte-identical** | differs 65–98 % |
+
+The movie frames differ *between two runs of the same binary*, so the movie's decode/stream timing
+is wall-clock dependent and those frames cannot serve as an A/B oracle; the front-end frames are
+VI-paced and deterministic, and they prove the patch is a no-op at 4:3. Logs:
+`/tmp/opencode/tt_t5/run_pre.log` (SHA-256 `061ede21f34f3eaaf269619354b405c6e223be8f3729343487539c2e43678b25`),
+`run_post43.log` (`8e09be44dbbefc604759db92eeca29815027b5dd5f3691152d1b28b85b75a824`),
+`run_pre2.log` (`fc2552db1ecabd869b1e773a2136681c07d2d04cfc4631a961251122ad934cd4`); the shots and
+the numeric diff (`pngdiff.py`, never judged by eye) are in `/tmp/opencode/tt_t5/`.
+
+Wide-mode verification (`SR_SCREEN=1`), with the patch temporarily instrumented to log the aspect
+argument and the built matrix (`/tmp/opencode/tt_t5/run_instrw.log` SHA-256
+`9677525d571a39a458536d147ba7a86b112beb9cc611ef7154845661338d3991`, `run_xs43.log`
+`99add66ee8544e540484260e32793e5302ca465f0257395b748cf90655564a01`, `run_xsw.log`
+`9c7a34c6ddd32cb881c2968704dbb815a633a5e284927cd033b8c8e29f0eb46c`):
+
+- the aspect argument arrives 1.33333 (4:3) / 1.42857 (10:7) and is built as 1.77917 / 1.90625;
+- the built matrix's ratio `xscale/yscale` is 0.75 at 4:3 and 0.56210 = 1/1.77918 in wide, for the
+  same fovy — the horizontal field of view widened by exactly the display factor;
+- the front-end menu backgrounds measure as full-screen 2D/Bink quads (§6.6), which is the
+  `TT_PORT` 2D classification work, not the camera patch.
+
+Screen-mode A/B on animated scenes is frame-offset-sensitive (the opening movie's skip timing is
+wall-clock dependent, which shifts every later screen by a few frames), so the matrix-level check
+above, not a pixel diff, is the wide-mode evidence for the 3D camera.
+
+**The 2D side, measured the same day (§6.4)** with `SR_WIDELOG=1` / `SR_ANCHORLOG=<frame>` /
+`SR_DRAWDUMP=<field>` on wide runs (`/tmp/opencode/tt_t5/run_wl.log`, `run_wa2.log`, `run_mvfill.log`,
+`run_mv0.log`): the Bink movie frame is one full-screen quad (TEV order `0x3CA`, 3 stages, tex0
+640×448 I8) — now the `is_movie_draw()` signature, so `movie_fill` works (logs `movie frame ->
+filled` / `-> 4:3`; pixel maps `mv1/shot_450.png` fills the 16:9 frame, `mv0/shot_450.png` pillarboxes
+the movie to 4:3 inside it); the menu full-screen art (640×448 CMPR + 512×256 RGBA32) anchors COVER
+("background -> zoomed"); the bottom text line's 24 glyph draws group into one centred block →
+MIDDLE; zero STRETCH draws anywhere. 4:3 re-verified byte-identical after the detector change
+(`n43/shot_{60,120,180,236}.png` vs the pre-patch `pre/` — all BYTE-IDENTICAL).
+
 ---
 
 ## 10. Open questions
@@ -818,7 +933,7 @@ written. This is the hardware confirmation of the host diagnosis and fix in §6.
    path needs work.
 2. **Is any `throw` reachable?** (T7) — decides whether the C++ exception tables matter.
 3. **Does the game call `EXI2_*`?** (T8) — decides whether a second device API is needed.
-4. **Where is the camera-aspect code?** (T5) — needed for the wide modes.
+4. ~~**Where is the camera-aspect code?** (T5)~~ — **answered 2026-11-27**: `fn_8000DC40`, §6.6.
 5. **Is the `SKIPALLFMV` console variable registered in the retail build?** (§5.7) — the game's own
    "skip every movie" switch; the port does not rely on it, but it would be the cleanest one if it
    worked.
