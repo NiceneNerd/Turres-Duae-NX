@@ -28,7 +28,7 @@ out of a reference project — paths are given so any agent can re-check.
 | Switch build (`tt.nro`) | **done** — `build/switch/tt.nro`; **runs in yuzu and on hardware**, deployed to `sdmc:/switch/tt/` and hash-verified; the ARAM/HSP sound-loading abort is fixed and the game reached level select (§6.5, §9.8) |
 | "Skip every movie" (the game's own button, every movie) | **done** — §5.7 |
 | Pixel-exact DFF comparison against Dolphin | **not started** |
-| Widescreen patch (camera + 2D) | **done** — the game's own projection builder (`fn_8000DC40`) patched and the three `TT_PORT` 2D branches re-derived from TT's own draw logs; 4:3 byte-identical, wide verified at matrix and pixel level (§6.4, §6.6, §9.9); full-width 2D quads (cutscene letterbox) now stretch after the console test; in-game HUD anchoring and wide-mode audio still unmeasured (need a console log run) |
+| Widescreen patch (camera + 2D) | **done** — the game's own projection builder (`fn_8000DC40`) patched and the three `TT_PORT` 2D branches re-derived from TT's own draw logs; 4:3 byte-identical, wide verified at matrix and pixel level (§6.4, §6.6, §9.9); full-width 2D quads (cutscene letterbox) now stretch after the console test; the in-game HUD's 4:3/16:9 swaps traced to the anchor-table cap + a second, unanchored HUD path, instrumented in §9.11 |
 | Settings menu on the console (hold Minus) | **done** — `runtime/src/overlay_tt.c`, a self-contained C overlay over the backends' existing `overlay_image` compositing (§6.7, §9.10); the `SR_*` env.txt lines still override the saved `settings.ini` at start-up |
 | Per-account saves on the console | **not started** (the code is inherited and ready) |
 | C++ exception support | **not started** (3 registered handlers; unreachable in practice, probably) |
@@ -961,10 +961,8 @@ shots `oldw/`/`barw/`): front-end frames 120/180/236 **byte-identical** old vs n
 transitions — the front-end logs contain zero full-width non-full-height draws, so the menu look
 is unchanged. Switch NRO rebuilt and deployed, SHA-256
 `f47ca666c98d0bb7326910888fd39e1207f3d867f09f59c091c2a3829a0b512e` (download hash-verified).
-**Still open from the same console report:** the in-game HUD flapping between 4:3 and 16:9
-(§6.4 item 1's edge rule has never been measured in-game — needs a console `SR_WIDELOG=1` run),
-and janky audio in wide mode (the `[perf] devices:` line's `output dropped … max queued …/6`
-will say whether the Switch audio ring is dropping under the wider frame's cost).
+**Follow-up from the same console report:** the in-game HUD's 4:3/16:9 swaps and the audio
+crackle were investigated from a console `SR_WIDELOG=1` log run — see §9.11.
 
 ### 9.10 The settings menu (host, 2026-11-28)
 
@@ -980,6 +978,69 @@ never opened, 4:3 frames 120/180/236 are **byte-identical** to the pre-patch `pr
 (`run_ov43.log`, `ov43/`); `SR_ARAMTEST=1` PASS. Switch NRO rebuilt and deployed to
 `sdmc:/switch/tt/tt.nro`, download SHA-256
 `b99217044c9d2309b468d500aea381042a2bab8b96e5c0bef3fc7e44709a4b3d`.
+
+### 9.11 The console log run — HUD swaps and audio crackle (2026-11-28)
+
+The user played into gameplay and cutscenes with `SR_WIDELOG=1`; `tt.log` (122,933,849 bytes,
+174,133 `[wide]` lines, 1,574 logged 2D frames) and the previous 4:3 run's `tt.prev.log` were
+fetched and analysed programmatically (`/tmp/opencode/tt_t5/`).
+
+**Audio: the port's audio path is healthy in both modes.** Every `[perf] devices:` sample in the
+wide run *and* the 4:3 run reads `output dropped 0 samples, max queued 2-3/6` and `0 mixes
+started late` — the audout ring never dropped and no AX mix ever missed its 5 ms deadline, wide
+or not. The crackle is therefore not the ring starving under the wider frame's GPU cost (the old
+hypothesis). It is guest-side or loading-related (the 15 fps loading hitches deliver audio frames
+in bursts); no port-side audio change was made.
+
+**HUD: the anchor table was far too small.** `ANCHOR_MAX` was 64 with a keep-the-newer-half shift;
+the log shows in-game frames with 373–415 anchored 2D draws and the host front-end peaks at 886,
+so the array shifted mid-frame many times and `hud_blocks` only ever saw the tail of each frame —
+the edge rule could not fire on any real frame. Replaying the log's `hud_touch` grouping with the
+cap applied reproduced exactly this: all 1,389 in-game blocks classified MIDDLE. Fixed:
+`ANCHOR_MAX` 1024 (covers a whole frame), `hud_blocks` rewritten as O(n²) union-find (the old
+grow-loop was O(n³) over uint64_t masks and only meaningful at 64).
+
+**HUD: a second, unanchored draw path exists.** The whole console log contains *no* in-game
+edge-cluster draws — every logged 2D block is centred menu/dialogue/pause text — yet the user saw
+the HUD at the 16:9 edges during gameplay. Draws with XF 0x26 == 0 skip `wide_anchor` entirely
+(they are not logged and render stretched across the wide frame), so the gameplay HUD's edge
+elements arrive by that path; the swaps to 4:3-centre happen when the game draws the HUD through
+the anchored path instead. New `SR_WIDELOG` instrumentation now prints, per wide frame, the
+anchored/unanchored draw counts with the unanchored callers
+(`[wide] frame N: A anchored 2D draws, U unanchored draws (XF 0x26==0), callers: …`), plus one
+line per `hud_blocks` block — the next console run can pin the swap to exact frames and callers.
+
+**One-edge guard.** With the cap fixed, the only block in the whole log that changed anchor was
+the front-end's 56-draw bar at x −0.900..0.897: it classified LEFT and hugged the left edge
+(asymmetric — wrong for a near-full-width element). `hud_blocks` now requires a LEFT block to
+stay clear of the right edge (b1 < 0.85) and vice versa; near-full-width blocks and the pause
+panel (−0.85..0.82) stay MIDDLE.
+
+Verification of the fixed binary: 4:3 frames 120/180/236 **byte-identical** to `pre/`
+(`v343/`), wide frames **byte-identical** to the previously verified `barw/` (`v3w/`), zero
+non-middle blocks on the front-end, `SR_ARAMTEST=1` PASS. Switch NRO deployed, download SHA-256
+`53ac32e7925667ae3626876ed2122c858fbe18a4bbb4d918ce46688d5f0387bd`.
+
+### 9.12 The menu slowdown and its audio crackle — ubershader states on full-screen quads (2026-11-28)
+
+The follow-up console test (NRO `53ac32e7…`) kept the HUD at its proper wide layout for the whole
+session. The remaining consistently bad audio was on the main menu and level select, where fps sat
+at 15–24 and animations ran slow. The new log (`tt_console2.log`) pinpoints it:
+
+- those menu frames spend 33–45 ms/frame in guest `render wait`; `[deko3d]` reports **GPU 29.8–42.0
+  ms/frame** (render thread 39–50 ms, nearly all waiting for the GPU) with only ~400 primitives but
+  2.5–3.3 M fragment-shader runs (≈3.5× overdraw at 1280×720);
+- in the same stretches only **1,440 of 2,040 states** had specialized fragment shaders, versus
+  99.8 % in gameplay — a handful of full-screen menu/level-select quads were running the slow
+  ubershader, and the low presented-frame rate then starved the host audio output (audout itself
+  still reported zero dropped samples and zero late mixes; underruns are silent, not counted);
+- the console's `shader_keys.txt` had recorded **31 new keys** over the 29 shipped in
+  `config/GLOE69/shader_keys.txt`. Merged (now 60 keys, `k_spec_keys[60]` in
+  `build/switch/gen/gx_spec_dksh.h`), Switch NRO rebuilt and deployed, download SHA-256
+  `3fca789c93663bdd8408a820e97ea32075417f60c5001f72ab3ad0a7eec441fb`. The expectation for the
+  next test is menu GPU time back in the single-digit ms, 60 fps menus, and clean menu audio;
+  `SR_WIDELOG=1` can now be removed (the HUD question is answered, and the logging itself is not
+  free). The `[deko3d]` `specialized shaders for X of Y states` line verifies the coverage.
 
 ---
 

@@ -72,6 +72,11 @@ static uint32_t g_feat_copy_fmts;                                   /* their tar
 
 volatile int g_render_counts_fps;
 static uint32_t g_nanch;  /* 2D draws of this frame remembered for wide_anchor */
+/* widelog: draws of this wide frame that skipped anchoring (perspective projection, XF 0x26 == 0),
+ * by caller — the HUD drawn unanchored renders stretched across the wide frame (console report
+ * 2026-11-28: the HUD sat at the 16:9 edges for a while, then reverted to 4:3) */
+static uint32_t g_unanch_n, g_unanch_ncall;
+static uint32_t g_unanch_call[8], g_unanch_cnt[8];
 static GxFrame* frame(void) {
     if (!g_frame) {
         uint64_t t = rt_ticks();
@@ -128,6 +133,8 @@ static GxFrame* frame(void) {
         g_state_dirty = 1;
         gx_texture_new_frame();
         g_nanch = 0;
+        g_unanch_n = 0;
+        g_unanch_ncall = 0;
     }
     return g_frame;
 }
@@ -630,7 +637,12 @@ static void draw(int prim, int vat, uint32_t count, const uint8_t* vertices, uin
  * one of them is stretched (they may be marked again after they were decoded: the frame is drawn
  * only once it is complete). */
 #define ANCHOR_DEAD_ZONE 0.3f  /* clip units around the middle that stay in the middle (TIME, PRESS START) */
-#define ANCHOR_MAX 64          /* 2D draws of a frame remembered for the bands */
+/* 2D draws of a frame remembered for the anchoring. TT's in-game frames have up to ~420 (measured on
+ * the console, SR_WIDELOG 2026-11-28), so this must cover a whole frame — at 64 the array shifted mid-
+ * frame and hud_blocks only ever saw the tail, so the edge rule could not fire in-game. (The ROTK
+ * branch below still uses uint64_t bitmasks and assumes 64; it is not compiled in this port.) */
+#define ANCHOR_MAX 1024
+#define ANCHOR_KEEP (ANCHOR_MAX / 2)
 #define ANCHOR_LETTER_W 0.15f  /* clip units: narrower draws may be letters of a text line */
 #define ANCHOR_LETTER_GAP 0.15f /* the widest gap between letters of one line (a word space) */
 typedef struct { uint32_t v0, n; float x0, x1, y0, y1; int code, full; } Anchored;
@@ -788,8 +800,8 @@ static void wide_anchor(GxFrame* f, uint32_t v0, uint32_t count) {
                (g_gx.bp[0x00] >> 10) & 15, g_gx.xf_reg[0x3F] & 15, anchor_name(code), ppc_function_at(g_ppc_cur_lr));
     }
     if (g_nanch == ANCHOR_MAX) {  /* keep the newer half */
-        memmove(g_anch, g_anch + ANCHOR_MAX / 2, sizeof g_anch[0] * (ANCHOR_MAX / 2));
-        g_nanch = ANCHOR_MAX / 2;
+        memmove(g_anch, g_anch + ANCHOR_KEEP, sizeof g_anch[0] * ANCHOR_KEEP);
+        g_nanch = ANCHOR_KEEP;
     }
 #if defined(TT_PORT)
     /* TT (measured 2026-11-28, §9.9): no per-letter runs and no group stretching (the Sonic Riders
@@ -884,34 +896,52 @@ static int hud_touch(const Anchored* a, const Anchored* b) {
 }
 static void hud_blocks(GxFrame* f) {
     if (!(g_gx.xf_reg[GX_XR_WIDE_FLAGS] & GX_WIDE_HUD_EDGES)) return;
-    uint64_t done = 0;
-    for (uint32_t i = 0; i < g_nanch; i++) {
-        if (done & (1ull << i)) continue;
-        uint64_t in = 1ull << i;
-        float b0 = g_anch[i].x0, b1 = g_anch[i].x1;
-        for (int grew = 1; grew;) {
-            grew = 0;
-            for (uint32_t j = 0; j < g_nanch; j++) {
-                if (in & (1ull << j)) continue;
-                for (uint32_t m = 0; m < g_nanch; m++)
-                    if ((in & (1ull << m)) && hud_touch(&g_anch[j], &g_anch[m])) {
-                        in |= 1ull << j;
-                        if (g_anch[j].x0 < b0) b0 = g_anch[j].x0;
-                        if (g_anch[j].x1 > b1) b1 = g_anch[j].x1;
-                        grew = 1;
-                        break;
-                    }
-            }
+    /* connected components of hud_touch, by union-find (O(n^2) once; the old grow-loop was O(n^3)
+     * and only affordable at ANCHOR_MAX=64). ANCHOR_MAX is 1024 in this port, so no uint64_t masks. */
+    static uint32_t parent[ANCHOR_MAX];
+    static unsigned char done[ANCHOR_MAX];
+    for (uint32_t i = 0; i < g_nanch; i++) { parent[i] = i; done[i] = 0; }
+    for (uint32_t i = 0; i < g_nanch; i++)
+        for (uint32_t j = i + 1; j < g_nanch; j++) {
+            uint32_t a = i, b = j;
+            while (parent[a] != a) a = parent[a];
+            while (parent[b] != b) b = parent[b];
+            if (a != b && hud_touch(&g_anch[i], &g_anch[j])) parent[a] = b;
         }
-        done |= in;
+    for (uint32_t i = 0; i < g_nanch; i++) {
+        if (done[i]) continue;
+        uint32_t root = i;
+        while (parent[root] != root) root = parent[root];
+        float b0 = g_anch[i].x0, b1 = g_anch[i].x1;
+        uint32_t members = 0;
+        for (uint32_t j = 0; j < g_nanch; j++) {
+            uint32_t r = j;
+            while (parent[r] != r) r = parent[r];
+            if (r != root) continue;
+            done[j] = 1;
+            members++;
+            if (g_anch[j].x0 < b0) b0 = g_anch[j].x0;
+            if (g_anch[j].x1 > b1) b1 = g_anch[j].x1;
+        }
         int code = GX_ANCHOR_MIDDLE;
-        if (b0 <= -0.90f && b1 < 0.90f) code = GX_ANCHOR_LEFT;        /* hugs the left edge */
-        else if (b1 >= 0.90f && b0 > -0.90f) code = GX_ANCHOR_RIGHT;  /* hugs the right edge */
-        for (uint32_t j = 0; j < g_nanch; j++)
-            if ((in & (1ull << j)) && g_anch[j].code != GX_ANCHOR_STRETCH && g_anch[j].code != GX_ANCHOR_COVER) {
+        /* TT (console SR_WIDELOG 2026-11-28): a block reaching BOTH edges is a full-width element
+         * (the front-end's 56-draw bar spans -0.900..0.897), not a one-edge HUD cluster — it must
+         * not hug one side. LEFT/RIGHT are for blocks that hug one edge and stay clear of the
+         * other (the 0.85 inner bound keeps that bar, and the pause panel at -0.85..0.82, centred). */
+        if (b0 <= -0.90f && b1 < 0.85f) code = GX_ANCHOR_LEFT;        /* hugs the left edge */
+        else if (b1 >= 0.90f && b0 > -0.85f) code = GX_ANCHOR_RIGHT;  /* hugs the right edge */
+        if (widelog())
+            rt_log("[wide] frame %llu block: x %.3f..%.3f y %.3f..%.3f (%u draws) -> %s", g_frames,
+                   b0, b1, g_anch[i].y0, g_anch[i].y1, members, anchor_name(code));
+        for (uint32_t j = 0; j < g_nanch; j++) {
+            uint32_t r = j;
+            while (parent[r] != r) r = parent[r];
+            if (r != root) continue;
+            if (g_anch[j].code != GX_ANCHOR_STRETCH && g_anch[j].code != GX_ANCHOR_COVER) {
                 if (g_anch[j].code != code && anchor_log()) rt_log("[anchor]   draw %u block: %s", j, anchor_name(code));
                 anchor_set(f, &g_anch[j], code);
             }
+        }
     }
 }
 #endif
@@ -998,6 +1028,17 @@ static void draw_impl(int prim, int vat, uint32_t count, const uint8_t* vertices
     uint64_t td = rt_ticks();
     /* 2D in a wide mode: decoded here, the anchor needs the positions (wide_anchor) */
     int anchor = g_gx.xf_reg[0x26] != 0 && (g_gx.xf_reg[GX_XR_WIDE_FLAGS] & GX_WIDE_HUD_43) && f->wide_k > 1.0f;
+    if (!anchor && f->wide_k > 1.0f && widelog()) {
+        uint32_t lr = ppc_function_at(g_ppc_cur_lr);
+        g_unanch_n++;
+        uint32_t k;
+        for (k = 0; k < g_unanch_ncall; k++)
+            if (g_unanch_call[k] == lr) break;
+        if (k < 8) {
+            if (k == g_unanch_ncall) { g_unanch_call[k] = lr; g_unanch_ncall++; }
+            g_unanch_cnt[k]++;
+        }
+    }
     if (!check) {
         if (anchor || !dj_queue(&fplan, &f->verts[f->nverts], count, vertices, count * vertex_size))
             for (uint32_t i = 0; i < count; i++) decode_fast(&p, &fplan, &f->verts[f->nverts + i]);
@@ -1145,6 +1186,14 @@ static void efb_copy(uint32_t v) {
         game_mods_frame();
 #if defined(TT_PORT)
         gx_decode_sync();     /* queued decodes write into the array: sync before it is re-anchored */
+        if (widelog() && g_frame->wide_k > 1.0f && g_unanch_n) {
+            char top[8 * 24];
+            int tl = 0;
+            for (uint32_t k = 0; k < g_unanch_ncall && tl < (int)sizeof top - 24; k++)
+                tl += snprintf(top + tl, sizeof top - tl, " %08X x%u", g_unanch_call[k], g_unanch_cnt[k]);
+            rt_log("[wide] frame %llu: %u anchored 2D draws, %u unanchored draws (XF 0x26==0), callers:%s",
+                   g_frames, g_nanch, g_unanch_n, top);
+        }
         hud_blocks(g_frame);  /* the HUD's blocks are anchored as a whole, now that every draw is in */
 #endif
         push_cmd(GXC_PRESENT);
