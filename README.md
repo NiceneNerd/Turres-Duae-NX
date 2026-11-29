@@ -35,6 +35,20 @@ still open — is in **[`docs/PORTING_REFERENCE.md`](docs/PORTING_REFERENCE.md)*
 3. Copy your own Two Towers disc image to `sdmc:/switch/tt/game.iso` — the repository
    contains no game data.
 
+## Settings
+
+Settings live in `sdmc:/switch/tt/settings.ini` on Switch (`saves/settings.ini` on desktop)
+and take effect immediately when changed.
+
+**In-game menu** — hold **Minus** (Switch) / **F1** or **Back** (desktop) for 0.5 s to open
+the settings menu. D-pad moves, left/right changes a value, A chooses, B or held Minus closes.
+Items: Screen (4:3 / 16:9), FPS counter, FOV, HUD edges, Movie fill, Menu backgrounds, Movie
+skipping, Resolution, Handheld GPU, Save screenshot, Controllers, and Save & close.
+
+**env.txt overrides** — `SR_*` lines in `sdmc:/switch/tt/env.txt` override `settings.ini` at
+every boot. If you want the menu's Screen setting to survive reboots, remove `SR_SCREEN=1`
+(and `SR_ALLOW_ALL_MOVIE_SKIPS=1` if you like) from `env.txt`; the menu now covers both.
+
 ## Building it
 
 ```bash
