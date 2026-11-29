@@ -8,7 +8,7 @@ audio).
 
 **You need your own disc image.** No game data is in this repository, and none may be added.
 
-# ⚠️🛑🚨 VIBE-CODED SLOP WARNING 🚨🛑⚠️
+## ⚠️🛑🚨 VIBE-CODED SLOP WARNING 🚨🛑⚠️
 
 This software is **almost entirely** produced by LLMs. As I have long said, AI agents are very curious tools: it's like having a highly talented assistant with ADD and substance abuse issues. So why do I use them? Well, they can accomplish quite a bit, even if poorly, and my condition of life no longer permits me quite so much time for involved programming projects as I once had. In particular, I have an excellent wife, seven children, several chickens (fewer every week, though), and an honestly-more-than-full-time job as a humanities teacher at a classical Christian school. I love this life and render thanks to God for it daily, but it does put limits on how much code I can crank out.
 
@@ -21,13 +21,19 @@ Do be suspicious of this work. Feel free to add human review. You don't have to 
 | | |
 |---|---|
 | The game boots and runs | **yes** — the front-end at 60 fps, then the opening Bink movie at 30 fps |
-| Pixel-exact against Dolphin | **not yet** — the DFF comparison is the next step |
 | Switch build (`tt.nro`) | **runs on hardware** — through the opening movie, main menu and level select |
 | Widescreen / settings | 16:9 via `SR_SCREEN=1`; hold Minus/F1 to open the in-game settings menu |
 
 The full record — every measured fact, the memory map, the tool bug that had to be fixed, the
 bring-up timeline, the evidence that the Bink movie really is decoding, and the list of what is
 still open — is in **[`docs/PORTING_REFERENCE.md`](docs/PORTING_REFERENCE.md)**.
+
+## Installation (Switch)
+
+1. Download the latest release zip from the Releases page.
+2. Unzip it to your SD card so the NRO lands at `sdmc:/switch/tt/tt.nro`.
+3. Copy your own Two Towers disc image to `sdmc:/switch/tt/game.iso` — the repository
+   contains no game data.
 
 ## Building it
 
