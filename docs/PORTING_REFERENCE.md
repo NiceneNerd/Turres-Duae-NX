@@ -1,4 +1,4 @@
-# Two Towers Port Reference — everything established so far (2026-11-26)
+# Turres Duae NX — Two Towers Port Reference — everything established so far (2026-11-26)
 
 A single reference for the native port of *The Lord of the Rings: The Two Towers* (GameCube, disc ID
 **GLOE69**, USA rev 0). It records what was measured in the game's own binary and in the running

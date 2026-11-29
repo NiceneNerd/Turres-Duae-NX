@@ -1,4 +1,4 @@
-# AGENTS.md — Two Towers native port (static recompilation)
+# AGENTS.md — Turres Duae NX (static recompilation)
 
 Working rules for any agent operating in `/cella/decomp/tt-port/`. **Read
 [`docs/PORTING_REFERENCE.md`](docs/PORTING_REFERENCE.md) before doing anything else** — it holds

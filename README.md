@@ -1,4 +1,4 @@
-# The Lord of the Rings: The Two Towers — native GameCube port
+# Turres Duae NX — The Lord of the Rings: The Two Towers native GameCube port
 
 A native port of *The Lord of the Rings: The Two Towers* (GameCube, disc ID **GLOE69**, USA
 rev 0), built by **statically recompiling the original game binary**: the PowerPC code is
